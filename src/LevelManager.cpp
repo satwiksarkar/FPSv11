@@ -1662,6 +1662,14 @@ bool LevelManager::isLaserCageActive() const
     return m_laserCageActive;
 }
 
+void LevelManager::setLaserCageActive(bool active)
+{
+    if (m_laserCageActive != active) {
+        m_laserCageActive = active;
+        emit laserCageChanged();
+    }
+}
+
 int LevelManager::relaysRemaining() const
 {
     int count = 0;
@@ -1716,6 +1724,7 @@ bool LevelManager::destroyRelay(int index)
     if (index < 0 || index >= m_powerRelays.size() || m_powerRelays[index].destroyed) return false;
     m_powerRelays[index].destroyed = true;
     emit relaysChanged();
+    emit relayDestroyed(index);
 
     int remaining = relaysRemaining();
     qDebug() << "[LevelManager] Power Relay" << (index + 1) << "DESTROYED! Remaining:" << remaining;
@@ -1739,6 +1748,14 @@ int LevelManager::k3Digit() const { return m_k3Digit; }
 int LevelManager::k4Digit() const { return m_k4Digit; }
 QString LevelManager::overrideCode() const { return m_overrideCode; }
 bool LevelManager::isOverrideCodeSolved() const { return m_overrideCodeSolved; }
+
+void LevelManager::setOverrideCodeSolved(bool solved)
+{
+    if (m_overrideCodeSolved != solved) {
+        m_overrideCodeSolved = solved;
+        emit overrideCodeSolvedChanged();
+    }
+}
 bool LevelManager::isKeypadVisible() const { return m_keypadVisible; }
 
 void LevelManager::setKeypadVisible(bool visible)

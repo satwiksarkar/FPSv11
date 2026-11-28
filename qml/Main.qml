@@ -10,7 +10,7 @@ Window {
     height: 720
     visible: true
     title: qsTr("FPS Lab Game - Project VANGUARD")
-    color: "#0c0e14"
+    color: "#090B0E"
 
     onActiveFocusItemChanged: {
         if (!inputHandler.activeFocus) {
@@ -73,11 +73,159 @@ Window {
         onPuzzleCompleted: function(puzzleId, name) {
             console.log("[Main] Puzzle completed:", puzzleId, name)
             playSound("pickup")
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendWorldEvent("vault", puzzleId, 1)
+            }
         }
         onPuzzleFeedback: function(message, colorHex) {
             root.hitNotificationText = message
             root.hitNotificationColor = colorHex
             hitNotificationTimer.restart()
+        }
+    }
+
+    // ==================== MULTIPLAYER NETWORK MANAGER ====================
+    NetworkManager {
+        id: networkManager
+        onRemotePlayerShotFired: function(peerId, from, dir, wpn) {
+            playSound(wpn === 1 ? "heavy_gunshot" : "gunshot")
+            animationManager.spawnTracer(from, dir, wpn === 1 ? 1 : 0)
+        }
+        onRemoteKeyCollected: function(keyIndex, keyName) {
+            levelManager.collectKey(keyIndex)
+            root.hitNotificationText = "TEAMMATE RETRIEVED " + keyName
+            root.hitNotificationColor = "#2ecc71"
+            hitNotificationTimer.restart()
+            playSound("pickup")
+        }
+        onRemoteDoorTriggered: function(doorId, open) {
+            playSound("door")
+            var d = levelManager.doorAt(doorId)
+            if (d) {
+                if (open) d.open()
+                else d.setOpen(false)
+            }
+        }
+        onRemoteEnemyDamaged: function(enemyIndex, damage) {
+            if (networkManager.isHost) {
+                var e = enemyManager.enemyAt(enemyIndex)
+                if (e && !e.isDead) {
+                    e.takeDamage(damage)
+                }
+            }
+        }
+        onLevelAdvanceRequested: function(nextLevel) {
+            advanceToNextLevel()
+        }
+        onRemoteEnemiesSynced: function(enemies) {
+            if (!networkManager.isHost) {
+                for (var i = 0; i < enemies.length; ++i) {
+                    var item = enemies[i]
+                    var e = enemyManager.enemyAt(item.id)
+                    if (e) {
+                        e.syncRemoteState(Qt.vector3d(item.x, item.y, item.z), item.yaw, item.hp, item.isDead)
+                    }
+                }
+            }
+        }
+        onRemoteWorldEventReceived: function(category, entityId, state) {
+            if (category === "door") {
+                var d = levelManager.doorAt(entityId)
+                if (d) {
+                    if (state === 1) d.open()
+                    else d.setOpen(false)
+                }
+            } else if (category === "pickup") {
+                var p = root.getPickupById(entityId)
+                if (p && !p.isCollected) {
+                    p.setCollected(true)
+                }
+            } else if (category === "target") {
+                levelManager.destroyRelay(entityId)
+            } else if (category === "vault") {
+                if (entityId === 1) puzzleManager.setCraneSolved(true)
+                else if (entityId === 2) puzzleManager.setPowerSolved(true)
+                else if (entityId === 3) puzzleManager.setSecuritySolved(true)
+                else if (entityId === 4) puzzleManager.setCoolantSolved(true)
+            } else if (category === "laser_cage") {
+                levelManager.setLaserCageActive(state !== 0)
+            }
+        }
+        onRemoteWorldSnapshotReceived: function(snapshot) {
+            if (!networkManager.isHost) {
+                if (snapshot.openDoors) {
+                    for (var od = 0; od < snapshot.openDoors.length; ++od) {
+                        var door = levelManager.doorAt(snapshot.openDoors[od])
+                        if (door && !door.isOpen) door.open()
+                    }
+                }
+                if (snapshot.collectedPickups) {
+                    for (var cp = 0; cp < snapshot.collectedPickups.length; ++cp) {
+                        var pItem = root.getPickupById(snapshot.collectedPickups[cp])
+                        if (pItem && !pItem.isCollected) pItem.setCollected(true)
+                    }
+                }
+                if (snapshot.collectedKeys !== undefined) {
+                    for (var k = 0; k < 4; ++k) {
+                        if ((snapshot.collectedKeys & (1 << k)) && !(levelManager.collectedKeysMask & (1 << k))) {
+                            levelManager.collectKey(k)
+                        }
+                    }
+                }
+                if (snapshot.openVaults) {
+                    for (var ov = 0; ov < snapshot.openVaults.length; ++ov) {
+                        var vId = snapshot.openVaults[ov]
+                        if (vId === 1) puzzleManager.setCraneSolved(true)
+                        else if (vId === 2) puzzleManager.setPowerSolved(true)
+                        else if (vId === 3) puzzleManager.setSecuritySolved(true)
+                        else if (vId === 4) puzzleManager.setCoolantSolved(true)
+                    }
+                }
+                if (snapshot.destroyedTargets) {
+                    for (var dt = 0; dt < snapshot.destroyedTargets.length; ++dt) {
+                        levelManager.destroyRelay(snapshot.destroyedTargets[dt])
+                    }
+                }
+                if (snapshot.laserCageActive !== undefined) {
+                    levelManager.setLaserCageActive(snapshot.laserCageActive)
+                }
+                if (snapshot.missionTimeRemaining !== undefined) {
+                    gameManager.setTimeRemaining(snapshot.missionTimeRemaining)
+                }
+            }
+        }
+        onRemoteReviveProgress: function(reviverId, targetId, progress) {
+            if (targetId === networkManager.localPlayerId) {
+                root.reviveBeingReceived = true
+                root.reviveReceivedProgress = progress
+            }
+        }
+        onRemotePlayerRevived: function(targetId) {
+            if (targetId === networkManager.localPlayerId) {
+                root.playerIsDowned = false
+                root.reviveBeingReceived = false
+                player.healthSystem.setHealth(40)
+                root.playerInvulnerableTimer = 2.0
+                root.hitNotificationText = "REVIVED BY SQUADMATE! (+40 HP)"
+                root.hitNotificationColor = "#2ecc71"
+                hitNotificationTimer.restart()
+                playSound("pickup")
+            }
+        }
+        onRemoteMissionFailed: function(reason) {
+            playSound("death")
+            root.hitNotificationText = "☠ MISSION FAILED: " + reason
+            root.hitNotificationColor = "#e74c3c"
+            hitNotificationTimer.restart()
+            gameManager.triggerGameOver()
+            root.mouseLookActive = false
+        }
+        onRemoteFloorComplete: function(nextLevel) {
+            advanceToNextLevel()
+        }
+        onRemoteElevatorStatus: function(inCount, neededCount) {
+            root.elevatorInCount = inCount
+            root.elevatorNeededCount = neededCount
         }
     }
 
@@ -87,25 +235,29 @@ Window {
         bossArena: bossArena
         puzzleManager: puzzleManager
         onExitReached: function(nextLevel) {
-            console.log("[Main] Exit tile reached. Advancing to Level:", nextLevel)
-            playSound("level_clear")
-            advanceToNextLevel()
+            if (!networkManager || !networkManager.isMultiplayer) {
+                console.log("[Main] Exit tile reached. Advancing to Level:", nextLevel)
+                playSound("level_clear")
+                advanceToNextLevel()
+            }
         }
         onCampaignWon: {
             console.log("[Main] Campaign completed successfully!")
             gameManager.triggerWin()
         }
         onTrapTriggered: function(spawnPos, enemyType) {
-            if (enemyManager.activeCount < enemyManager.maxActive) {
-                if (enemyType === 1) {
-                    enemyManager.spawnSentinel(spawnPos)
-                } else {
-                    enemyManager.spawnDrone(spawnPos)
+            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                if (enemyManager.activeCount < enemyManager.maxActive) {
+                    if (enemyType === 1) {
+                        enemyManager.spawnSentinel(spawnPos)
+                    } else {
+                        enemyManager.spawnDrone(spawnPos)
+                    }
+                    root.hitNotificationText = "CROSSFIRE TRAP! AMBUSH SPAWNED BEHIND YOU!"
+                    root.hitNotificationColor = "#e74c3c"
+                    hitNotificationTimer.restart()
+                    playSound("enemy_hit")
                 }
-                root.hitNotificationText = "CROSSFIRE TRAP! AMBUSH SPAWNED BEHIND YOU!"
-                root.hitNotificationColor = "#e74c3c"
-                hitNotificationTimer.restart()
-                playSound("enemy_hit")
             }
         }
         onDoorTriggered: {
@@ -121,6 +273,15 @@ Window {
             root.hitNotificationColor = "#00e5ff"
             hitNotificationTimer.restart()
             playSound("pickup")
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendKeyCollected(keyIndex, keyName)
+                networkManager.sendWorldEvent("key", keyIndex, 1)
+            }
+        }
+        onRelayDestroyed: function(index) {
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendWorldEvent("target", index, 1)
+            }
         }
     }
 
@@ -172,6 +333,27 @@ Window {
         id: player
         world: gameWorld
         onDied: {
+            if (networkManager && networkManager.isMultiplayer) {
+                var livingCount = 0
+                var rem = networkManager.remotePlayers
+                for (var i = 0; i < rem.length; ++i) {
+                    if (!rem[i].isDead && !rem[i].isDowned) livingCount++
+                }
+                if (livingCount > 0) {
+                    root.playerIsDowned = true
+                    root.bleedoutTimer = 30.0
+                    player.isDead = false
+                    player.healthSystem.setHealth(1)
+                    inputHandler.syncMovement()
+                    root.hitNotificationText = "CRITICAL INJURY — YOU ARE DOWNED! HOLD OUT FOR SQUAD REVIVE"
+                    root.hitNotificationColor = "#e67e22"
+                    hitNotificationTimer.restart()
+                    playSound("enemy_hit")
+                    return
+                } else if (networkManager.isHost) {
+                    networkManager.broadcastMissionFailed("SQUAD_WIPED")
+                }
+            }
             playSound("death")
             gameManager.triggerGameOver()
             root.mouseLookActive = false
@@ -195,6 +377,9 @@ Window {
         onReloaded: playSound("reload")
         onShotFired: function(hitPoint, hitType) {
             animationManager.spawnTracer(player.cameraPosition, hitPoint, 0)
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendShootEvent(player.cameraPosition, hitPoint, 0)
+            }
             if (hitType === Sniper.EnemyHead || hitType === Sniper.EnemyBody) {
                 animationManager.spawnSparks(hitPoint, Qt.vector3d(0, 1, 0), 1)
             } else if (hitType === Sniper.CoolingVent) {
@@ -252,6 +437,9 @@ Window {
         onReloaded: playSound("reload")
         onShotFired: function(hitPoint, hitType) {
             animationManager.spawnTracer(player.cameraPosition, hitPoint, 1)
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendShootEvent(player.cameraPosition, hitPoint, 1)
+            }
             if (hitType === HeavyWeapon.EnemyHead || hitType === HeavyWeapon.EnemyBody) {
                 animationManager.spawnSparks(hitPoint, Qt.vector3d(0, 1, 0), 1)
             } else if (hitType === HeavyWeapon.CoolingVent) {
@@ -333,6 +521,11 @@ Window {
         }
         onEnemyBulletFired: function(from, targetPos, didHit) {
             animationManager.spawnTracer(from, targetPos, 2)
+        }
+        onEnemyDamaged: function(index, damage, isHeadshot) {
+            if (networkManager && networkManager.isMultiplayer && !networkManager.isHost) {
+                networkManager.sendEnemyDamage(index, damage)
+            }
         }
         Component.onCompleted: {
             setWorld(gameWorld)
@@ -692,6 +885,13 @@ Window {
     }
 
     function advanceToNextLevel() {
+        if (networkManager && networkManager.isMultiplayer) {
+            if (player.isDead || root.playerIsDowned) {
+                player.isDead = false
+                root.playerIsDowned = false
+                player.healthSystem.setHealth(75)
+            }
+        }
         var nextLvl = levelManager.currentLevel + 1
         if (nextLvl > 3) {
             levelManager.loadLevel(4)
@@ -702,10 +902,109 @@ Window {
         gameManager.showStory()
     }
 
+    // ==================== CO-OP MULTIPLAYER SYNC & REVIVE STATE ====================
+    property bool playerIsDowned: false
+    property real bleedoutTimer: 30.0
+    property real reviveProgress: 0.0
+    property real playerInvulnerableTimer: 0.0
+    property int nearbyDownedTeammateId: 0
+    property bool reviveBeingReceived: false
+    property real reviveReceivedProgress: 0.0
+    property int elevatorInCount: 0
+    property int elevatorNeededCount: 1
+    property real elevatorCountdown: 0.0
+    property bool elevatorExtracting: false
+    property string elevatorPromptText: ""
+    property vector3d spectatorCameraPos: Qt.vector3d(0, 75, 0)
+    property vector3d spectatorCameraRot: Qt.vector3d(0, 0, 0)
+
+    function allPickupsList() {
+        return [
+            pickupFood, pickupBandage, pickupMedkit,
+            pickupExtraBandage, pickupExtraFood, pickupExtraMedkit
+        ].concat(l1ExtraPickups || []).concat(l3SpawnPickups || [])
+    }
+    function getPickupById(id) {
+        var list = allPickupsList()
+        return (id >= 0 && id < list.length) ? list[id] : null
+    }
+
+    Timer {
+        id: hostEnemySyncTimer
+        interval: 50 // 20 Hz
+        running: networkManager && networkManager.isMultiplayer && networkManager.isHost && gameManager.isPlaying
+        repeat: true
+        onTriggered: {
+            var list = []
+            var count = enemyManager.poolSize()
+            for (var i = 0; i < count; ++i) {
+                var e = enemyManager.enemyAt(i)
+                if (e && e.isActive) {
+                    list.push({
+                        "id": i,
+                        "type": (e.enemyType === Enemy.Drone ? 0 : 1),
+                        "x": Math.round(e.position.x * 10) / 10,
+                        "y": Math.round(e.position.y * 10) / 10,
+                        "z": Math.round(e.position.z * 10) / 10,
+                        "yaw": Math.round(e.rotationY * 10) / 10,
+                        "hp": e.health,
+                        "isDead": e.isDead
+                    })
+                }
+            }
+            networkManager.broadcastEnemiesSync(list)
+        }
+    }
+
+    Timer {
+        id: hostWorldSnapshotTimer
+        interval: 200 // 5 Hz
+        running: networkManager && networkManager.isMultiplayer && networkManager.isHost && gameManager.isPlaying
+        repeat: true
+        onTriggered: {
+            var openDoors = []
+            var dCount = levelManager.doorCount()
+            for (var d = 0; d < dCount; ++d) {
+                var door = levelManager.doorAt(d)
+                if (door && door.isOpen) openDoors.push(d)
+            }
+
+            var pList = allPickupsList()
+            var collectedPickups = []
+            for (var p = 0; p < pList.length; ++p) {
+                if (pList[p] && pList[p].isCollected) collectedPickups.push(p)
+            }
+
+            var openVaults = []
+            if (puzzleManager.isCraneSolved) openVaults.push(1)
+            if (puzzleManager.isPowerSolved) openVaults.push(2)
+            if (puzzleManager.isSecuritySolved) openVaults.push(3)
+            if (puzzleManager.isCoolantSolved) openVaults.push(4)
+
+            var relays = levelManager.powerRelays
+            var destroyedTargets = []
+            for (var r = 0; r < relays.length; ++r) {
+                if (relays[r].destroyed) destroyedTargets.push(r)
+            }
+
+            var snapshot = {
+                "openDoors": openDoors,
+                "collectedPickups": collectedPickups,
+                "collectedKeys": levelManager.collectedKeysMask,
+                "openVaults": openVaults,
+                "destroyedTargets": destroyedTargets,
+                "laserCageActive": levelManager.laserCageActive,
+                "missionTimeRemaining": Math.round(gameManager.timeRemaining)
+            }
+            networkManager.broadcastWorldSnapshot(snapshot)
+        }
+    }
+
     property bool mouseLookActive: false
     property string hitNotificationText: ""
     property color hitNotificationColor: "#ffffff"
-    property bool showingPrologue: false
+    property bool showingPrologue: true
+    property bool showingTeamSelect: false
     property real enemySpawnCountdown: 2.0
     property bool enemiesSpawnedForLevel: false
 
@@ -767,7 +1066,7 @@ Window {
     Timer {
         id: level1DroneRespawnTimer
         interval: 45000
-        running: gameManager.isPlaying && levelManager.currentLevel === 1
+        running: gameManager.isPlaying && levelManager.currentLevel === 1 && (!networkManager.isMultiplayer || networkManager.isHost)
         repeat: true
         onTriggered: {
             if (enemyManager.activeCount < 3) {
@@ -812,6 +1111,82 @@ Window {
         onTriggered: {
             root.frameCameraYaw = mainCamera.eulerRotation.y
 
+            // Invulnerability countdown
+            if (root.playerInvulnerableTimer > 0) {
+                root.playerInvulnerableTimer -= frameTime
+            }
+
+            // Downed state handling & bleedout countdown
+            if (root.playerIsDowned) {
+                root.bleedoutTimer -= frameTime
+                inputHandler.syncMovement()
+                if (root.bleedoutTimer <= 0) {
+                    root.playerIsDowned = false
+                    player.isDead = true
+                    player.healthSystem.setHealth(0)
+                    playSound("death")
+                    var remainingLiving = 0
+                    if (networkManager && networkManager.isMultiplayer) {
+                        var remList = networkManager.remotePlayers
+                        for (var li = 0; li < remList.length; ++li) {
+                            if (!remList[li].isDead && !remList[li].isDowned) remainingLiving++
+                        }
+                    }
+                    if (remainingLiving === 0) {
+                        gameManager.triggerGameOver()
+                        if (networkManager && networkManager.isMultiplayer && networkManager.isHost) {
+                            networkManager.broadcastMissionFailed("SQUAD_WIPED")
+                        }
+                    }
+                }
+            }
+
+            // Revive squadmate logic (Hold [E] for 3.0s)
+            if (!player.isDead && !root.playerIsDowned && networkManager && networkManager.isMultiplayer) {
+                var nearDownedId = 0
+                var minDownedDist = 220.0
+                var remSquad = networkManager.remotePlayers
+                for (var si = 0; si < remSquad.length; ++si) {
+                    if (remSquad[si].isDowned && !remSquad[si].isDead) {
+                        var sDist = Math.hypot(player.position.x - remSquad[si].x, player.position.z - remSquad[si].z)
+                        if (sDist < minDownedDist) {
+                            minDownedDist = sDist
+                            nearDownedId = remSquad[si].id
+                        }
+                    }
+                }
+                root.nearbyDownedTeammateId = nearDownedId
+                if (root.nearbyDownedTeammateId > 0 && inputHandler.eKeyHeld) {
+                    root.reviveProgress += frameTime
+                    networkManager.sendReviveProgress(root.nearbyDownedTeammateId, root.reviveProgress / 3.0)
+                    if (root.reviveProgress >= 3.0) {
+                        networkManager.sendPlayerRevived(root.nearbyDownedTeammateId)
+                        root.reviveProgress = 0.0
+                        root.hitNotificationText = "SQUADMATE REVIVED!"
+                        root.hitNotificationColor = "#2ecc71"
+                        hitNotificationTimer.restart()
+                        playSound("pickup")
+                    }
+                } else if (!inputHandler.eKeyHeld) {
+                    root.reviveProgress = 0.0
+                }
+            } else {
+                root.nearbyDownedTeammateId = 0
+                root.reviveProgress = 0.0
+            }
+
+            // Spectator camera tracking when dead in co-op
+            if (player.isDead && networkManager && networkManager.isMultiplayer) {
+                var remSpectate = networkManager.remotePlayers
+                for (var spi = 0; spi < remSpectate.length; ++spi) {
+                    if (!remSpectate[spi].isDead && !remSpectate[spi].isDowned) {
+                        root.spectatorCameraPos = Qt.vector3d(remSpectate[spi].x, remSpectate[spi].y + 70, remSpectate[spi].z)
+                        root.spectatorCameraRot = Qt.vector3d(remSpectate[spi].pitch, remSpectate[spi].yaw, 0)
+                        break
+                    }
+                }
+            }
+
             // Check player in gas leak hazard zone
             if (root.gasLeakActive) {
                 var px = player.position.x
@@ -823,7 +1198,12 @@ Window {
             }
 
             // Update overall 20-minute campaign mission timer
-            gameManager.updateTimer(frameTime)
+            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                gameManager.updateTimer(frameTime)
+                if (gameManager.isTimeExpired && networkManager && networkManager.isMultiplayer && networkManager.isHost) {
+                    networkManager.broadcastMissionFailed("TIME_EXPIRED")
+                }
+            }
 
             player.update(frameTime)
             sniperWeapon.update(frameTime)
@@ -831,23 +1211,43 @@ Window {
             gameWorld.door.update(frameTime)
             levelManager.updateGasEmergency(frameTime, player)
             if (levelManager.currentLevel === 1) {
-                levelManager.updateSensors(frameTime, player.position, player.isSprinting, enemyManager)
-                levelManager.checkStorageAmbush(player.position, enemyManager)
+                if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                    levelManager.updateSensors(frameTime, player.position, player.isSprinting, enemyManager)
+                    levelManager.checkStorageAmbush(player.position, enemyManager)
+                }
             }
-            levelManager.updateKeys(frameTime, player.position, !player.isDead)
+            levelManager.updateKeys(frameTime, player.position, !player.isDead && !root.playerIsDowned)
             levelManager.updateDoors(frameTime,
                                      player.position,
                                      player.cameraPosition,
                                      root.playerLookDirection(),
                                      gameWorld.collisionSystem,
                                      enemyManager,
-                                     !player.isDead)
+                                     !player.isDead && !root.playerIsDowned)
             puzzleManager.updateInteraction(frameTime,
                                            player.cameraPosition,
                                            root.playerLookDirection(),
                                            levelManager.currentLevel,
-                                           !player.isDead)
+                                           !player.isDead && !root.playerIsDowned)
             animationManager.update(frameTime)
+
+            // Sync multiplayer state
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendLocalPlayerState(
+                    player.position.x,
+                    player.position.y,
+                    player.position.z,
+                    player.yaw,
+                    player.pitch,
+                    player.isMoving,
+                    (muzzleFlash.visible || heavyMuzzleFlash.visible),
+                    player.isCrouching,
+                    player.isDead,
+                    (player.healthSystem ? player.healthSystem.health : player.health),
+                    player.currentWeaponIndex,
+                    root.playerIsDowned
+                )
+            }
 
             // Real-time FPS metric
             root.fpsFrameCount++
@@ -864,25 +1264,81 @@ Window {
                 if (root.enemySpawnCountdown <= 0) {
                     root.enemySpawnCountdown = 0
                     root.enemiesSpawnedForLevel = true
-                    root.spawnEnemiesForLevel()
-                    root.hitNotificationText = "ALERT: ENEMY PATROLS DETECTED!"
-                    root.hitNotificationColor = "#e67e22"
-                    hitNotificationTimer.restart()
-                    playSound("enemy_hit")
+                    if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                        root.spawnEnemiesForLevel()
+                        root.hitNotificationText = "ALERT: ENEMY PATROLS DETECTED!"
+                        root.hitNotificationColor = "#e67e22"
+                        hitNotificationTimer.restart()
+                        playSound("enemy_hit")
+                    }
                 }
             }
 
-            // Update ALL enemies via EnemyManager
-            enemyManager.updateAll(frameTime, player.position, player, gameManager)
+            // Update enemies: Host runs authoritative AI, Clients update nearest enemy info for radar
+            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                enemyManager.updateAll(frameTime, player.position, player, gameManager)
+            } else {
+                enemyManager.updateNearestEnemy(player.position)
+            }
 
             // Update Boss Arena (Level 3 spawner and vent status)
             bossArena.update(frameTime, enemyManager, levelManager)
 
-            // Check exit tile reach every frame
-            levelManager.checkExitReached(player.position, !player.isDead)
+            // Check exit tile reach
+            levelManager.checkExitReached(player.position, !player.isDead && !root.playerIsDowned)
 
-            // Check trigger traps every frame (Stage V6 crossfire ambush)
-            levelManager.checkTriggerTrap(player.position, player.yaw)
+            // Co-op Elevator Extraction Tracking
+            if (networkManager && networkManager.isMultiplayer) {
+                var exitPos = levelManager.exitCenterPosition
+                var myDist = Math.hypot(player.position.x - exitPos.x, player.position.z - exitPos.z)
+                var inElev = (!player.isDead && !root.playerIsDowned && myDist < 300.0)
+                var inCount = inElev ? 1 : 0
+                var livingCount = (player.isDead || root.playerIsDowned) ? 0 : 1
+
+                var remElev = networkManager.remotePlayers
+                for (var ep = 0; ep < remElev.length; ++ep) {
+                    if (!remElev[ep].isDead && !remElev[ep].isDowned) {
+                        livingCount++
+                        var rpDist = Math.hypot(remElev[ep].x - exitPos.x, remElev[ep].z - exitPos.z)
+                        if (rpDist < 300.0) inCount++
+                    }
+                }
+
+                root.elevatorInCount = inCount
+                root.elevatorNeededCount = Math.max(1, livingCount)
+
+                if (networkManager.isHost) {
+                    networkManager.sendElevatorStatus(inCount, root.elevatorNeededCount)
+                    var keysReady = (levelManager.keysCollectedCount >= 4 || levelManager.currentLevel === 3)
+                    if (keysReady && inCount >= root.elevatorNeededCount && livingCount > 0) {
+                        root.elevatorCountdown += frameTime
+                        if (root.elevatorCountdown >= 3.0) {
+                            root.elevatorCountdown = 0.0
+                            networkManager.broadcastFloorComplete(levelManager.currentLevel + 1)
+                            advanceToNextLevel()
+                        }
+                    } else {
+                        root.elevatorCountdown = 0.0
+                    }
+                }
+
+                if (levelManager.keysCollectedCount >= 4 || levelManager.currentLevel === 3) {
+                    if (root.elevatorInCount >= root.elevatorNeededCount) {
+                        root.elevatorPromptText = "ALL SQUAD IN ELEVATOR — EXTRACTING IN " + Math.max(0, 3.0 - root.elevatorCountdown).toFixed(1) + "s"
+                    } else if (root.elevatorInCount > 0) {
+                        root.elevatorPromptText = "EXTRACTION READY — WAITING FOR SQUAD [" + root.elevatorInCount + "/" + root.elevatorNeededCount + " IN ELEVATOR]"
+                    } else {
+                        root.elevatorPromptText = ""
+                    }
+                } else {
+                    root.elevatorPromptText = ""
+                }
+            }
+
+            // Check trigger traps every frame (Stage V6 crossfire ambush) - Host authoritative
+            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                levelManager.checkTriggerTrap(player.position, player.yaw)
+            }
 
             pickupFood.update(frameTime)
             pickupBandage.update(frameTime)
@@ -894,6 +1350,7 @@ Window {
             // Health & Item Pickups Collection
             if (!pickupFood.isCollected && pickupFood.checkCollection(player.position)) {
                 player.inventory.addItem(pickupFood.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 0, 1)
                 root.hitNotificationText = "COLLECTED FOOD PACK (+20 HP) [PRESS 1]"
                 root.hitNotificationColor = "#2ecc71"
                 hitNotificationTimer.restart()
@@ -901,6 +1358,7 @@ Window {
             }
             if (!pickupBandage.isCollected && pickupBandage.checkCollection(player.position)) {
                 player.inventory.addItem(pickupBandage.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 1, 1)
                 root.hitNotificationText = "COLLECTED BANDAGE (+30 HP) [PRESS 2]"
                 root.hitNotificationColor = "#3498db"
                 hitNotificationTimer.restart()
@@ -908,6 +1366,7 @@ Window {
             }
             if (!pickupMedkit.isCollected && pickupMedkit.checkCollection(player.position)) {
                 player.inventory.addItem(pickupMedkit.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 2, 1)
                 root.hitNotificationText = "COLLECTED MEDKIT (+50 HP) [PRESS 3]"
                 root.hitNotificationColor = "#e74c3c"
                 hitNotificationTimer.restart()
@@ -915,6 +1374,7 @@ Window {
             }
             if (!pickupExtraBandage.isCollected && pickupExtraBandage.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraBandage.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 3, 1)
                 root.hitNotificationText = "COLLECTED BANDAGE (+30 HP) [PRESS 2]"
                 root.hitNotificationColor = "#3498db"
                 hitNotificationTimer.restart()
@@ -922,6 +1382,7 @@ Window {
             }
             if (!pickupExtraFood.isCollected && pickupExtraFood.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraFood.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 4, 1)
                 root.hitNotificationText = "COLLECTED FOOD PACK (+20 HP) [PRESS 1]"
                 root.hitNotificationColor = "#2ecc71"
                 hitNotificationTimer.restart()
@@ -929,6 +1390,7 @@ Window {
             }
             if (!pickupExtraMedkit.isCollected && pickupExtraMedkit.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraMedkit.itemType, 1)
+                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 5, 1)
                 root.hitNotificationText = "COLLECTED MEDKIT (+50 HP) [PRESS 3]"
                 root.hitNotificationColor = "#e74c3c"
                 hitNotificationTimer.restart()
@@ -943,6 +1405,7 @@ Window {
                     pItem.update(frameTime)
                     if (!pItem.isCollected && pItem.checkCollection(player.position)) {
                         player.inventory.addItem(pItem.itemType, 1)
+                        if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 6 + pi, 1)
                         var pName = (pItem.itemType === Inventory.FoodPack) ? "FOOD PACK (+20 HP) [PRESS 1]"
                                   : ((pItem.itemType === Inventory.Bandage) ? "BANDAGE (+30 HP) [PRESS 2]"
                                   : "MEDKIT (+50 HP) [PRESS 3]")
@@ -964,6 +1427,7 @@ Window {
                     l3Item.update(frameTime)
                     if (!l3Item.isCollected && l3Item.checkCollection(player.position)) {
                         player.inventory.addItem(l3Item.itemType, 1)
+                        if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 22 + l3i, 1)
                         var l3Name = (l3Item.itemType === Inventory.FoodPack) ? "FOOD PACK (+20 HP) [PRESS 1]"
                                    : ((l3Item.itemType === Inventory.Bandage) ? "BANDAGE (+30 HP) [PRESS 2]"
                                    : "MEDKIT (+50 HP) [PRESS 3]")
@@ -1001,15 +1465,17 @@ Window {
                 playSound("pickup")
             }
 
-            // Level 1 Loading Bay Encounter Trigger
-            if (levelManager.isInLoadingBay(player.position.x, player.position.z)) {
-                if (levelManager.triggerLoadingBay()) {
-                    root.hitNotificationText = "ALERT: LOADING BAY BREACHED! ENEMY DRONE WAVE INCOMING!"
-                    root.hitNotificationColor = "#e74c3c"
-                    hitNotificationTimer.restart()
-                    var lbCount = levelManager.loadingBayDroneSpawnCount()
-                    for (var j = 0; j < lbCount; ++j) {
-                        enemyManager.spawnDrone(levelManager.loadingBayDroneSpawn(j))
+            // Level 1 Loading Bay Encounter Trigger - Host authoritative
+            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                if (levelManager.isInLoadingBay(player.position.x, player.position.z)) {
+                    if (levelManager.triggerLoadingBay()) {
+                        root.hitNotificationText = "ALERT: LOADING BAY BREACHED! ENEMY DRONE WAVE INCOMING!"
+                        root.hitNotificationColor = "#e74c3c"
+                        hitNotificationTimer.restart()
+                        var lbCount = levelManager.loadingBayDroneSpawnCount()
+                        for (var j = 0; j < lbCount; ++j) {
+                            enemyManager.spawnDrone(levelManager.loadingBayDroneSpawn(j))
+                        }
                     }
                 }
             }
@@ -1059,8 +1525,9 @@ Window {
 
         PerspectiveCamera {
             id: mainCamera
-            position: player.cameraPosition
-            eulerRotation: player.cameraRotation
+            position: root.playerIsDowned ? Qt.vector3d(player.position.x, player.position.y + 18, player.position.z)
+                                         : ((player.isDead && networkManager && networkManager.isMultiplayer) ? root.spectatorCameraPos : player.cameraPosition)
+            eulerRotation: (player.isDead && networkManager && networkManager.isMultiplayer) ? root.spectatorCameraRot : player.cameraRotation
             fieldOfView: root.activeWeapon.currentFov
             clipNear: 5
             clipFar: 5000
@@ -1514,6 +1981,27 @@ Window {
             }
         }
 
+        // ==================== 3D MULTIPLAYER REMOTE SURVIVORS ====================
+        Repeater3D {
+            model: (networkManager && networkManager.isMultiplayer) ? networkManager.remotePlayers : []
+
+            SurvivorModel {
+                playerId: modelData.id
+                playerName: modelData.name
+                playerColor: modelData.colorHex
+                position: Qt.vector3d(modelData.x, modelData.y, modelData.z)
+                yaw: modelData.yaw
+                pitch: modelData.pitch
+                isMoving: modelData.isMoving
+                isShooting: modelData.isShooting
+                isCrouching: modelData.isCrouching
+                isDead: modelData.isDead
+                isDowned: modelData.isDowned
+                health: modelData.health
+                currentWeaponIndex: modelData.weaponIndex
+            }
+        }
+
         // ==================== 3D VOXEL ENEMIES (Rendered from pool via Repeater) ====================
         Repeater3D {
             model: enemyManager.poolSize()
@@ -1676,6 +2164,10 @@ Window {
         property bool eKeyHeld: false
 
         function syncMovement() {
+            if (root.playerIsDowned || player.isDead) {
+                player.setMoveInput(false, false, false, false)
+                return
+            }
             player.setMoveInput(moveForward, moveBackward, moveLeft, moveRight)
         }
 
@@ -1697,17 +2189,22 @@ Window {
                 return
             }
 
-            // Story / Intro screen key handling
+            // Prologue / Intro Slideshow key handling
+            if (root.showingPrologue) {
+                if (event.key === Qt.Key_Escape) {
+                    introSlideshow.skipIntro()
+                } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
+                    introSlideshow.previousSlide()
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space || event.key === Qt.Key_Right || event.key === Qt.Key_D) {
+                    introSlideshow.nextSlide()
+                }
+                event.accepted = true
+                return
+            }
+
+            // Story screen key handling
             if (gameManager.isStoryText) {
-                if (introSlideshow.visible) {
-                    if (event.key === Qt.Key_Escape) {
-                        introSlideshow.skipIntro()
-                    } else if (event.key === Qt.Key_Left || event.key === Qt.Key_A) {
-                        introSlideshow.previousSlide()
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space || event.key === Qt.Key_Right || event.key === Qt.Key_D) {
-                        introSlideshow.nextSlide()
-                    }
-                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                     storyScreen.continueRequested()
                 }
                 event.accepted = true
@@ -1715,6 +2212,11 @@ Window {
             }
 
             if (!gameManager.isPlaying) return
+
+            if (root.playerIsDowned || player.isDead) {
+                event.accepted = true
+                return
+            }
 
             if (levelManager.keypadVisible) {
                 if (event.key === Qt.Key_Escape) {
@@ -1763,7 +2265,16 @@ Window {
                             syncMovement()
                         }
                     } else {
-                        levelManager.interactWithTargetDoor(player.position, enemyManager, !player.isDead)
+                        var tgtDoor = levelManager.targetDoor
+                        var opened = levelManager.interactWithTargetDoor(player.position, enemyManager, !player.isDead)
+                        if (opened && tgtDoor && networkManager && networkManager.isMultiplayer) {
+                            for (var di = 0; di < levelManager.doorCount(); ++di) {
+                                if (levelManager.doorAt(di) === tgtDoor) {
+                                    networkManager.sendWorldEvent("door", di, tgtDoor.isOpen ? 1 : 0)
+                                    break
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1822,7 +2333,7 @@ Window {
             }
 
             onPressed: function(mouse) {
-                if (!gameManager.isPlaying || puzzleManager.activePuzzle > 0 || levelManager.keypadVisible) return
+                if (!gameManager.isPlaying || puzzleManager.activePuzzle > 0 || levelManager.keypadVisible || root.playerIsDowned || player.isDead) return
 
                 if (!root.mouseLookActive) {
                     root.mouseLookActive = true
@@ -1931,6 +2442,18 @@ Window {
         flashlightActive: root.flashlightActive
         hallwayDarknessActive: root.hallwayDarknessActive
         interactionPrompt: {
+            if (root.playerIsDowned) {
+                return "DOWNED! BLEEDING OUT (" + Math.ceil(root.bleedoutTimer) + "s) — AWAITING REVIVE"
+            }
+            if (player.isDead && networkManager && networkManager.isMultiplayer) {
+                return "SPECTATING SQUADMATE — RESPAWN AT NEXT EXTRACTION"
+            }
+            if (root.nearbyDownedTeammateId > 0) {
+                return "[E] HOLD TO REVIVE SQUADMATE (" + Math.max(0, 3.0 - root.reviveProgress).toFixed(1) + "s)"
+            }
+            if (root.elevatorPromptText.length > 0) {
+                return root.elevatorPromptText
+            }
             if (levelManager && levelManager.gasLeakActive) {
                 var gPos = levelManager.gasStationPosition
                 if (Math.hypot(player.position.x - gPos.x, player.position.z - gPos.z) < 250.0) {
@@ -2065,7 +2588,8 @@ Window {
     IntroSlideshow {
         id: introSlideshow
         anchors.fill: parent
-        visible: root.showingPrologue && gameManager.isStoryText && levelManager.currentLevel === 1 && !gameManager.isWon
+        visible: root.showingPrologue
+        audioManager: audioManager
         onIntroFinished: {
             root.showingPrologue = false
         }
@@ -2075,25 +2599,69 @@ Window {
     MainMenu {
         id: mainMenu
         anchors.fill: parent
-        visible: gameManager.isMainMenu
+        visible: gameManager.isMainMenu && !root.showingPrologue
         gameManager: gameManager
         onStartGameRequested: {
             root.showingPrologue = false
+            root.showingTeamSelect = false
             var lvl = mainMenu.selectedLevel ? mainMenu.selectedLevel : 1
             root.startNewCampaign(lvl)
         }
         onStartLevelRequested: function(lvl) {
             root.showingPrologue = false
+            root.showingTeamSelect = false
             mainMenu.selectedLevel = lvl
             root.startNewCampaign(lvl)
         }
         onStartPrologueRequested: {
             root.showingPrologue = true
-            mainMenu.selectedLevel = 1
-            root.startNewCampaign(1)
+            introSlideshow.resetSlideshow()
+        }
+        onStartMultiplayerRequested: {
+            root.showingPrologue = false
+            multiplayerLobby.currentView = "lobby_menu"
+            root.showingTeamSelect = true
         }
         onExitRequested: {
             Qt.quit()
+        }
+    }
+
+    // ==================== MULTIPLAYER TEAM & LOBBY SYSTEM ====================
+    MultiplayerLobby {
+        id: multiplayerLobby
+        anchors.fill: parent
+        visible: root.showingTeamSelect || (networkManager && networkManager.inLobby && !networkManager.gameStarted)
+        networkManager: networkManager
+        gameManager: gameManager
+        levelManager: levelManager
+        onSinglePlayerRequested: {
+            root.showingTeamSelect = false
+            if (networkManager) {
+                networkManager.leaveLobby()
+            }
+            inputHandler.forceActiveFocus()
+        }
+        onMultiplayerGameStarted: function(levelIndex) {
+            root.showingTeamSelect = false
+            var pCount = networkManager ? networkManager.playerCount : 2
+            levelManager.playerCount = pCount
+            root.startNewCampaign(levelIndex)
+            var slot = networkManager ? networkManager.localPlayerId : 1
+            var offsetX = ((slot - 1) % 2 === 1) ? 60.0 : -60.0
+            var offsetZ = (slot > 2) ? 60.0 : 0.0
+            if (slot > 1) {
+                player.position = Qt.vector3d(player.position.x + offsetX, player.position.y, player.position.z + offsetZ)
+                player.setPosition(player.position)
+            }
+            root.hitNotificationText = "FIRETEAM DEPLOYED // SQUAD: " + pCount + " SURVIVORS"
+            root.hitNotificationColor = "#2ecc71"
+            hitNotificationTimer.restart()
+            inputHandler.forceActiveFocus()
+        }
+        onCloseRequested: {
+            root.showingTeamSelect = false
+            inputHandler.forceActiveFocus()
         }
     }
 

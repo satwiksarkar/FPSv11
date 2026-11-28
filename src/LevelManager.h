@@ -158,6 +158,7 @@ public:
 
     // Level 1: Shootable Power Relays & Laser Cage (Key 2: Shooting Gallery)
     bool isLaserCageActive() const;
+    Q_INVOKABLE void setLaserCageActive(bool active);
     int relaysRemaining() const;
     QVariantList powerRelays() const;
     int checkRayHitRelays(const QVector3D &origin, const QVector3D &dir, float &outHitDist);
@@ -170,6 +171,7 @@ public:
     int k4Digit() const;
     QString overrideCode() const;
     bool isOverrideCodeSolved() const;
+    Q_INVOKABLE void setOverrideCodeSolved(bool solved);
     bool isKeypadVisible() const;
     void setKeypadVisible(bool visible);
     Q_INVOKABLE bool submitOverrideCode(const QString &code);
@@ -294,6 +296,7 @@ signals:
     // Level 1 signals
     void laserCageChanged();
     void relaysChanged();
+    void relayDestroyed(int index);
     void overrideCodeSolvedChanged();
     void keypadVisibleChanged();
     void sprintSensorsChanged();

@@ -5,6 +5,9 @@
 #include <QString>
 #include <QUrl>
 #include <QSoundEffect>
+#include <QMediaPlayer>
+#include <QAudioOutput>
+#include <QTimer>
 #include <QMap>
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
@@ -50,6 +53,12 @@ public:
     Q_INVOKABLE void playAmbient(int level);
     Q_INVOKABLE void stopAmbient();
 
+    // Prologue music playback
+    Q_INVOKABLE void startPrologueMusic();
+    Q_INVOKABLE void stopPrologueMusic();
+    Q_INVOKABLE void fadeOutPrologueMusic(int durationMs = 380);
+    Q_INVOKABLE bool isPrologueMusicPlaying() const;
+
     // Generic player and URL resolver
     Q_INVOKABLE void playSound(const QString &soundName);
     Q_INVOKABLE QUrl soundUrl(const QString &fileName);
@@ -74,6 +83,13 @@ private:
     QMap<QString, int> m_poolIndices;
     QMap<int, QSoundEffect*> m_ambientTracks;
     QSoundEffect *m_currentAmbient;
+
+    QMediaPlayer *m_prologuePlayer = nullptr;
+    QAudioOutput *m_prologueAudioOutput = nullptr;
+    QTimer *m_prologueFadeTimer = nullptr;
+    float m_prologueFadeStartVolume = 0.7f;
+    int m_prologueFadeStep = 0;
+    int m_prologueFadeTotalSteps = 15;
 };
 
 #endif // AUDIOMANAGER_H

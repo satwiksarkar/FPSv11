@@ -827,6 +827,7 @@ void Enemy::takeDamage(int amount, bool isHeadshot)
     qDebug() << "[Enemy]" << (m_type == EnemyType::Drone ? "Drone" : "Sentinel")
              << "took" << amount << (isHeadshot ? "HEADSHOT" : "BODY") << "damage!";
     m_healthSystem->takeDamage(amount);
+    emit damaged(amount, isHeadshot);
 }
 
 void Enemy::reset()
@@ -874,4 +875,27 @@ void Enemy::respawn(const QVector3D &spawnPos)
 
     qDebug() << "[Enemy]" << (m_type == EnemyType::Drone ? "Drone" : "Sentinel")
              << "respawned at" << spawnPos << "HP:" << health();
+}
+
+void Enemy::syncRemoteState(const QVector3D &pos, float rotY, int hp, bool dead)
+{
+    if (!m_isActive) {
+        m_isActive = true;
+        emit activeChanged(true);
+        emit visibleChanged();
+    }
+
+    m_position = pos;
+    emit positionChanged(m_position);
+
+    m_rotationY = rotY;
+    emit rotationChanged(m_rotationY);
+
+    if (m_healthSystem) {
+        bool wasDead = m_healthSystem->isDead();
+        m_healthSystem->setHealth(dead ? 0 : hp);
+        if (dead && !wasDead) {
+            emit died();
+        }
+    }
 }

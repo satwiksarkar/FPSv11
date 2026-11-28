@@ -37,6 +37,11 @@ EnemyManager::EnemyManager(QObject *parent)
             emit activeCountChanged(activeCount());
         });
 
+        connect(e, &Enemy::damaged, this, [this, e](int amount, bool isHeadshot) {
+            int idx = m_pool.indexOf(e);
+            emit enemyDamaged(idx, amount, isHeadshot);
+        });
+
         connect(e, &Enemy::shotFired, this, [this](const QVector3D &from, const QVector3D &targetPos, bool didHit) {
             emit enemyShotFired();
             emit enemyBulletFired(from, targetPos, didHit);
@@ -53,6 +58,11 @@ EnemyManager::EnemyManager(QObject *parent)
             emit totalKillsChanged(m_totalKills);
             emit enemyKilled(e);
             emit activeCountChanged(activeCount());
+        });
+
+        connect(e, &Enemy::damaged, this, [this, e](int amount, bool isHeadshot) {
+            int idx = m_pool.indexOf(e);
+            emit enemyDamaged(idx, amount, isHeadshot);
         });
 
         connect(e, &Enemy::shotFired, this, [this](const QVector3D &from, const QVector3D &targetPos, bool didHit) {
@@ -275,6 +285,11 @@ Enemy* EnemyManager::enemyAt(int index) const
         return m_pool[index];
     }
     return nullptr;
+}
+
+int EnemyManager::indexOfEnemy(Enemy *e) const
+{
+    return m_pool.indexOf(e);
 }
 
 int EnemyManager::poolSize() const

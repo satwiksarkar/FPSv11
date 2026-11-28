@@ -25,6 +25,7 @@ AudioManager::AudioManager(QObject *parent)
 AudioManager::~AudioManager()
 {
     stopAmbient();
+    stopPrologueMusic();
     for (auto &pool : m_soundPools) {
         qDeleteAll(pool);
         pool.clear();
@@ -32,6 +33,14 @@ AudioManager::~AudioManager()
     m_soundPools.clear();
     qDeleteAll(m_ambientTracks);
     m_ambientTracks.clear();
+    if (m_prologuePlayer) {
+        delete m_prologuePlayer;
+        m_prologuePlayer = nullptr;
+    }
+    if (m_prologueAudioOutput) {
+        delete m_prologueAudioOutput;
+        m_prologueAudioOutput = nullptr;
+    }
 }
 
 float AudioManager::masterVolume() const
@@ -54,6 +63,9 @@ void AudioManager::setMasterVolume(float volume)
         if (m_currentAmbient) {
             m_currentAmbient->setVolume(m_masterVolume * 0.45f);
         }
+        if (m_prologueAudioOutput && (!m_prologueFadeTimer || !m_prologueFadeTimer->isActive())) {
+            m_prologueAudioOutput->setVolume(m_masterVolume * 0.70f);
+        }
         emit masterVolumeChanged(m_masterVolume);
     }
 }
@@ -69,6 +81,7 @@ void AudioManager::setSoundEnabled(bool enabled)
         m_soundEnabled = enabled;
         if (!m_soundEnabled) {
             stopAmbient();
+            stopPrologueMusic();
             for (const auto &pool : std::as_const(m_soundPools)) {
                 for (auto *effect : pool) {
                     if (effect && effect->isPlaying()) {
@@ -92,6 +105,7 @@ QString AudioManager::findSoundFile(const QString &fileName)
         QCoreApplication::applicationDirPath() + QStringLiteral("/assets/sounds/"),
         QCoreApplication::applicationDirPath() + QStringLiteral("/../assets/sounds/"),
         QDir::currentPath() + QStringLiteral("/assets/sounds/"),
+        QStringLiteral("C:/Users/HP/OneDrive/Desktop/Programming/CG_lab/FPSv11/qt project/assets/sounds/"),
         QStringLiteral("C:/Users/JOYDEEP/Desktop/qt project/assets/sounds/")
     };
 
@@ -166,7 +180,11 @@ void AudioManager::preloadAllSounds()
         { QStringLiteral("door.wav"),         2, 0.85f },
         { QStringLiteral("death.wav"),        1, 0.95f },
         { QStringLiteral("vent_explode.wav"), 2, 1.00f },
-        { QStringLiteral("level_clear.wav"),  1, 0.95f }
+        { QStringLiteral("level_clear.wav"),  1, 0.95f },
+        { QStringLiteral("prologue_click.wav"),  4, 0.65f },
+        { QStringLiteral("prologue_alarm.wav"),  2, 0.70f },
+        { QStringLiteral("prologue_tick.wav"),   4, 0.50f },
+        { QStringLiteral("prologue_impact.wav"), 2, 0.90f }
     };
 
     for (const auto &def : effectDefs) {
@@ -356,4 +374,127 @@ void AudioManager::stopAmbient()
 QUrl AudioManager::soundUrl(const QString &fileName)
 {
     return resolveAudioSource(fileName);
+}
+
+void AudioManager::startPrologueMusic()
+{
+    if (!m_soundEnabled) return;
+
+    if (m_prologueFadeTimer && m_prologueFadeTimer->isActive()) {
+        m_prologueFadeTimer->stop();
+    }
+
+    if (!m_prologuePlayer) {
+        m_prologuePlayer = new QMediaPlayer(this);
+        m_prologueAudioOutput = new QAudioOutput(this);
+        m_prologuePlayer->setAudioOutput(m_prologueAudioOutput);
+        m_prologuePlayer->setLoops(QMediaPlayer::Infinite);
+
+        connect(m_prologuePlayer, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error error, const QString &errorString) {
+            qWarning() << "[AudioManager] Prologue media error:" << error << errorString;
+            // If FLAC playback failed, automatically fall back to lossless WAV
+            QUrl currentUrl = m_prologuePlayer->source();
+            if (currentUrl.toString().endsWith(QStringLiteral(".flac"), Qt::CaseInsensitive)) {
+                QString wavPath = findSoundFile(QStringLiteral("prologue_final.wav"));
+                if (!wavPath.isEmpty()) {
+                    QUrl wavUrl = QUrl::fromLocalFile(wavPath);
+                    qDebug() << "[AudioManager] Retrying prologue music with WAV fallback:" << wavUrl;
+                    m_prologuePlayer->setSource(wavUrl);
+                    m_prologuePlayer->play();
+                }
+            }
+        });
+
+        connect(m_prologuePlayer, &QMediaPlayer::playbackStateChanged, this, [](QMediaPlayer::PlaybackState state) {
+            qDebug() << "[AudioManager] Prologue playback state changed:" << state;
+        });
+        connect(m_prologuePlayer, &QMediaPlayer::mediaStatusChanged, this, [](QMediaPlayer::MediaStatus status) {
+            qDebug() << "[AudioManager] Prologue media status changed:" << status;
+        });
+    }
+
+    m_prologueAudioOutput->setVolume(0.70f * m_masterVolume);
+
+    // Look for FLAC first, or fallback to WAV
+    QString flacFile = findSoundFile(QStringLiteral("prologue_final.flac"));
+    QString wavFile = findSoundFile(QStringLiteral("prologue_final.wav"));
+
+    QString chosenFile = !flacFile.isEmpty() ? flacFile : wavFile;
+    if (chosenFile.isEmpty()) {
+        qWarning() << "[AudioManager] Neither prologue_final.flac nor prologue_final.wav could be found on disk!";
+        return;
+    }
+
+    QUrl chosenUrl = QUrl::fromLocalFile(chosenFile);
+    qDebug() << "[AudioManager] Starting prologue music from URL:" << chosenUrl;
+
+    if (m_prologuePlayer->source() != chosenUrl) {
+        m_prologuePlayer->setSource(chosenUrl);
+    }
+
+    m_prologuePlayer->setPosition(0);
+    m_prologuePlayer->play();
+}
+
+void AudioManager::fadeOutPrologueMusic(int durationMs)
+{
+    if (!m_prologuePlayer || m_prologuePlayer->playbackState() != QMediaPlayer::PlayingState) {
+        return;
+    }
+
+    if (!m_prologueFadeTimer) {
+        m_prologueFadeTimer = new QTimer(this);
+    }
+    m_prologueFadeTimer->stop();
+
+    if (durationMs <= 0) {
+        stopPrologueMusic();
+        return;
+    }
+
+    m_prologueFadeStartVolume = m_prologueAudioOutput ? m_prologueAudioOutput->volume() : 0.70f;
+    m_prologueFadeStep = 0;
+    m_prologueFadeTotalSteps = std::max(1, durationMs / 25);
+
+    m_prologueFadeTimer->disconnect();
+    connect(m_prologueFadeTimer, &QTimer::timeout, this, [this]() {
+        m_prologueFadeStep++;
+        float progress = static_cast<float>(m_prologueFadeStep) / static_cast<float>(m_prologueFadeTotalSteps);
+        if (progress >= 1.0f) {
+            m_prologueFadeTimer->stop();
+            if (m_prologueAudioOutput) {
+                m_prologueAudioOutput->setVolume(0.0f);
+            }
+            if (m_prologuePlayer) {
+                m_prologuePlayer->stop();
+            }
+            qDebug() << "[AudioManager] Prologue music fade-out completed and stopped.";
+        } else {
+            float vol = m_prologueFadeStartVolume * (1.0f - progress);
+            if (m_prologueAudioOutput) {
+                m_prologueAudioOutput->setVolume(vol);
+            }
+        }
+    });
+
+    m_prologueFadeTimer->start(25);
+}
+
+void AudioManager::stopPrologueMusic()
+{
+    if (m_prologueFadeTimer && m_prologueFadeTimer->isActive()) {
+        m_prologueFadeTimer->stop();
+    }
+    if (m_prologueAudioOutput) {
+        m_prologueAudioOutput->setVolume(0.0f);
+    }
+    if (m_prologuePlayer) {
+        m_prologuePlayer->stop();
+        qDebug() << "[AudioManager] Prologue music stopped.";
+    }
+}
+
+bool AudioManager::isPrologueMusicPlaying() const
+{
+    return m_prologuePlayer && m_prologuePlayer->playbackState() == QMediaPlayer::PlayingState;
 }

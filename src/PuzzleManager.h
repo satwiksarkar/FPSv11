@@ -192,6 +192,7 @@ public:
     Q_INVOKABLE bool selectCraneBay(int bayIndex);
     Q_INVOKABLE bool grabOrReleaseCrane();
     Q_INVOKABLE void resetCrane();
+    Q_INVOKABLE void setCraneSolved(bool solved);
 
     // ==================== POWER ROUTING CIRCUIT API (Puzzle 2) ====================
     Q_INVOKABLE void collectFuse();
@@ -206,11 +207,13 @@ public:
     Q_INVOKABLE void enterSecurityDigit(const QString &digit);
     Q_INVOKABLE void clearSecurityCode();
     Q_INVOKABLE bool submitSecurityCode();
+    Q_INVOKABLE void setSecuritySolved(bool solved);
 
     // ==================== COOLANT REGULATION API ====================
     Q_INVOKABLE void setValve(int valveIndex, int setting); // valveIndex 1..3, setting 0..3
     Q_INVOKABLE void cycleValve(int valveIndex);
     Q_INVOKABLE void resetCoolant();
+    Q_INVOKABLE void setCoolantSolved(bool solved);
 
     // Reset all puzzles (called on Level 1 restart)
     Q_INVOKABLE void resetAllPuzzles();

@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Find Qt 6 packages required
-find_package(Qt6 REQUIRED COMPONENTS Quick Quick3D Multimedia)
+find_package(Qt6 REQUIRED COMPONENTS Quick Quick3D Multimedia Network)
 
 qt_policy(SET QTP0001 NEW)
 qt_policy(SET QTP0004 NEW)
@@ -41,12 +41,19 @@ qt_add_qml_module(FPSLabGame
         qml/AdminClueDialog.qml
         qml/Minimap.qml
         qml/IntroSlideshow.qml
+        qml/SurvivorModel.qml
+        qml/MultiplayerLobby.qml
     RESOURCES
         vg_intro/vg1.png
         vg_intro/vg2.png
         vg_intro/vg3.png
         vg_intro/vg4.png
         vg_intro/vg5.png
+        vg_intro/vg1.jpg
+        vg_intro/vg2.jpg
+        vg_intro/vg3.jpg
+        vg_intro/vg4.jpg
+        vg_intro/vg5.jpg
         qml/dark_hallway.frag
         qml/dark_hallway.vert
         qml/dark_surface.frag
@@ -75,6 +82,10 @@ qt_add_qml_module(FPSLabGame
         assets/textures/sentinel_core.png
         assets/textures/sentinel_gun.png
         assets/textures/drone_panel.png
+        assets/textures/survivor.png
+        assets/textures/survivor_face.png
+        assets/textures/survivor_jacket.png
+        assets/textures/survivor_pants.png
         assets/sounds/gunshot.wav
         assets/sounds/plasma_shot.wav
         assets/sounds/reload.wav
@@ -87,6 +98,10 @@ qt_add_qml_module(FPSLabGame
         assets/sounds/factory_hum.wav
         assets/sounds/armory_hum.wav
         assets/sounds/core_hum.wav
+        assets/sounds/prologue_click.wav
+        assets/sounds/prologue_alarm.wav
+        assets/sounds/prologue_tick.wav
+        assets/sounds/prologue_impact.wav
         assets/CREDITS.txt
     SOURCES
         src/GameConfig.h
@@ -134,6 +149,8 @@ qt_add_qml_module(FPSLabGame
         src/AudioManager.cpp
         src/AnimationManager.h
         src/AnimationManager.cpp
+        src/NetworkManager.h
+        src/NetworkManager.cpp
 )
 
 target_include_directories(FPSLabGame PRIVATE
@@ -144,6 +161,7 @@ target_link_libraries(FPSLabGame PRIVATE
     Qt6::Quick
     Qt6::Quick3D
     Qt6::Multimedia
+    Qt6::Network
 )
 
 # Ensure sound and texture assets are directly accessible from the executable directory

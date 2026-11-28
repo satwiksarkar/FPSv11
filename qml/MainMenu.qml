@@ -17,6 +17,7 @@ Item {
     signal startGameRequested()
     signal startLevelRequested(int level)
     signal startPrologueRequested()
+    signal startMultiplayerRequested()
     signal exitRequested()
 
     property bool showInstructions: false
@@ -104,6 +105,41 @@ Item {
                 }
             }
 
+            // Co-op Multiplayer Lobby Button
+            Button {
+                id: btnMultiplayer
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 280
+                height: 44
+                focusPolicy: Qt.NoFocus
+                contentItem: Row {
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Text {
+                        text: "👥"
+                        font.pixelSize: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: "CO-OP MULTIPLAYER (2-4)"
+                        color: btnMultiplayer.hovered ? "#ffffff" : "#ff9900"
+                        font.pixelSize: 12
+                        font.bold: true
+                        font.letterSpacing: 1
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                background: Rectangle {
+                    color: btnMultiplayer.hovered ? "#d35400" : "#24180d"
+                    border.color: "#ff9900"
+                    border.width: 1
+                    radius: 0
+                }
+                onClicked: {
+                    root.startMultiplayerRequested()
+                }
+            }
+
             // Prologue Intro Slideshow Button
             Button {
                 id: btnIntro
@@ -120,7 +156,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
-                        text: "PROLOGUE"
+                        text: "REPLAY PROLOGUE"
                         color: btnIntro.hovered ? "#ffffff" : "#00f0ff"
                         font.pixelSize: 12
                         font.bold: true

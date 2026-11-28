@@ -116,12 +116,15 @@ public:
     void setLeashBounds(const QRectF &bounds) { m_leashBounds = bounds; m_isLeashed = !bounds.isNull(); }
     QVector3D spawnPosition() const { return m_spawnPosition; }
 
+    Q_INVOKABLE void syncRemoteState(const QVector3D &pos, float rotY, int hp, bool isDead);
+
 signals:
     void positionChanged(const QVector3D &newPos);
     void rotationChanged(float newRotY);
     void healthChanged(int newHealth);
     void stateChanged(EnemyState newState);
     void attackedPlayer(int damage);
+    void damaged(int amount, bool isHeadshot);
     void shotFired(const QVector3D &from, const QVector3D &targetPos, bool didHit);
     void isShootingChanged(bool shooting);
     void canShootChanged(bool canShoot);

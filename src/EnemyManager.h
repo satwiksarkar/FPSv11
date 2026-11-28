@@ -82,6 +82,8 @@ public:
      * @brief Returns enemy at index (for QML Repeater).
      */
     Q_INVOKABLE Enemy* enemyAt(int index) const;
+    Q_INVOKABLE int indexOfEnemy(Enemy *e) const;
+    Q_INVOKABLE void updateNearestEnemy(const QVector3D &playerPos);
     Q_INVOKABLE int poolSize() const;
 
 signals:
@@ -90,12 +92,12 @@ signals:
     void nearestEnemyChanged();
     void enemyKilled(Enemy *enemy);
     void enemySpawned(Enemy *enemy);
+    void enemyDamaged(int index, int damage, bool isHeadshot);
     void enemyShotFired();
     void enemyBulletFired(const QVector3D &from, const QVector3D &targetPos, bool didHit);
 
 private:
     Enemy* findInactiveEnemy(Enemy::EnemyType type);
-    void updateNearestEnemy(const QVector3D &playerPos);
 
     QList<Enemy*> m_pool;
     GameWorld *m_world;

@@ -1,5 +1,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
+#include <QQuickWindow>
+#include <QColor>
 #include <QQuick3D>
 
 #ifdef Q_OS_WIN
@@ -58,6 +60,17 @@ int main(int argc, char *argv[])
         &app,
         []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
+
+    QObject::connect(
+        &engine,
+        &QQmlApplicationEngine::objectCreated,
+        &app,
+        [](QObject *object, const QUrl &) {
+            if (auto *window = qobject_cast<QQuickWindow *>(object)) {
+                window->setColor(QColor(0x09, 0x0B, 0x0E));
+            }
+        },
+        Qt::DirectConnection);
 
     engine.loadFromModule("FPSLabGame", "Main");
 

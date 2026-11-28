@@ -712,6 +712,20 @@ bool PuzzleManager::solveWiring()
     return true;
 }
 
+void PuzzleManager::setCraneSolved(bool solved)
+{
+    if (m_craneSolved != solved) {
+        m_craneSolved = solved;
+        emit craneSolvedChanged();
+        emit riddleSolvedChanged();
+        emit puzzleStateChanged();
+        if (solved) {
+            emit puzzleCompleted(PuzzleCrane, QStringLiteral("Vault Security Riddle"));
+            emit puzzleFeedback(QStringLiteral("VAULT ACCESS GRANTED: Vault Door Disengaged!"), QStringLiteral("#2ecc71"));
+        }
+    }
+}
+
 void PuzzleManager::setPowerSolved(bool solved)
 {
     if (m_powerSolved != solved) {
@@ -722,6 +736,32 @@ void PuzzleManager::setPowerSolved(bool solved)
             emit puzzleCompleted(PuzzlePower, QStringLiteral("ELECTRICAL WIRING RESTORED"));
             emit barrierOpened(2);
             emit puzzleFeedback(QStringLiteral("ELECTRICAL WIRING RESTORED — BULKHEAD CARD READER ONLINE!"), QStringLiteral("#2ecc71"));
+        }
+    }
+}
+
+void PuzzleManager::setSecuritySolved(bool solved)
+{
+    if (m_securitySolved != solved) {
+        m_securitySolved = solved;
+        emit securitySolvedChanged();
+        emit puzzleStateChanged();
+        if (solved) {
+            emit puzzleCompleted(PuzzleSecurity, QStringLiteral("ADMIN RECORDS VAULT OVERRIDE"));
+            emit puzzleFeedback(QStringLiteral("SECURITY VAULT GATE DISENGAGED — ACCESS KEY D UNLOCKED"), QStringLiteral("#2ecc71"));
+        }
+    }
+}
+
+void PuzzleManager::setCoolantSolved(bool solved)
+{
+    if (m_coolantSolved != solved) {
+        m_coolantSolved = solved;
+        emit coolantSolvedChanged();
+        emit puzzleStateChanged();
+        if (solved) {
+            emit puzzleCompleted(PuzzleCoolant, QStringLiteral("REACTOR COOLANT STABILIZED"));
+            emit puzzleFeedback(QStringLiteral("COOLANT VALVES OPTIMIZED: Pressure & Flow Nominal"), QStringLiteral("#2ecc71"));
         }
     }
 }
