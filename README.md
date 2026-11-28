@@ -1,4 +1,4 @@
-﻿# FPSLabGame — Project VANGUARD
+# FPSLabGame — Project VANGUARD
 ### *A 3D Voxel First-Person Tactical Shooter in Qt 6.11.1 & Qt Quick 3D*
 
 [![Qt Version](https://img.shields.io/badge/Qt-6.11.1-green.svg)](https://www.qt.io/)
@@ -152,3 +152,13 @@ For thorough academic inspection, refer to the individual documents inside [`doc
 * **Target Binary**: `build/Desktop_Qt_6_11_1_MinGW_64_bit_Debug/FPSLabGame.exe`
 * **Test Suite**: Automated integration suite verified **46/46 tests passed (100% pass rate)**.
 * **Memory & Performance**: Zero memory leaks; stable 60 FPS verified across all three campaign sectors.
+
+---
+
+## 8. License & Attribution
+
+This project is developed for educational and academic computer graphics laboratory research.
+
+* **Source Code**: Distributed under the permissive MIT License. You are free to use, modify, study, and distribute this software for educational and personal projects.
+* **Game Assets**: All textures, audio effects, and 3D instanced meshes are original and released under the Creative Commons Zero (CC0 1.0 Universal) Public Domain Dedication.
+* For detailed asset specifications and licenses, refer to [assets/CREDITS.txt](file:///c:/Users/HP/OneDrive/Desktop/Programming/CG_lab/FPSv11/qt%20project/assets/CREDITS.txt).
