@@ -23,6 +23,7 @@ Item {
     property int maxAmmo: 5
     property int reserveAmmo: 20
     property bool isReloading: false
+    property real reloadProgress: 0.0
     property bool isScoped: false
     property int score: 0
     property int enemyHealth: 100
@@ -35,14 +36,17 @@ Item {
     property string hitFeedbackText: ""
     property color hitFeedbackColor: "#ffffff"
 
-    // Weapon & Arsenal Info (Stage V6)
+    // Weapon & Arsenal Info (Stage V6 & Shotgun)
     property int weaponIndex: 0
     property bool hasHeavyWeapon: false
+    property bool hasShotgun: false
     property string weaponName: "SNIPER RIFLE"
     property int sniperAmmo: 5
     property int sniperReserve: 20
     property int heavyAmmo: 30
     property int heavyReserve: 90
+    property int shotgunAmmo: 1
+    property int shotgunReserve: 6
 
     // Inventory Item Counters (Stage 11)
     property int foodPacks: 1
@@ -286,7 +290,7 @@ Item {
         border.color: (root.gasLeakRemainingSeconds <= 10) ? "#ff3333" : "#f39c12"
         border.width: 2
         radius: 3
-        visible: root.gasLeakActive
+        visible: false
         z: 100
 
         RowLayout {
@@ -1006,10 +1010,11 @@ Item {
         anchors.right: parent.right
         anchors.bottomMargin: 24
         anchors.rightMargin: 24
-        width: 230
-        height: root.hasHeavyWeapon ? 96 : 76
+        readonly property bool hasMultipleWeapons: root.hasHeavyWeapon || root.hasShotgun
+        width: (root.hasHeavyWeapon && root.hasShotgun) ? 310 : (hasMultipleWeapons ? 230 : 200)
+        height: hasMultipleWeapons ? 100 : 76
         color: "#d9101216"
-        border.color: root.isReloading ? "#f39c12" : (root.weaponIndex === 1 ? "#00e5ff" : "#343840")
+        border.color: root.isReloading ? "#f39c12" : (root.weaponIndex === 2 ? "#e74c3c" : (root.weaponIndex === 1 ? "#00e5ff" : "#343840"))
         border.width: 2
         radius: 0
 
@@ -1025,7 +1030,7 @@ Item {
 
                 Text {
                     text: root.weaponName
-                    color: root.weaponIndex === 1 ? "#00e5ff" : "#e67e22"
+                    color: root.weaponIndex === 2 ? "#ff5722" : (root.weaponIndex === 1 ? "#00e5ff" : "#e67e22")
                     font.pixelSize: 11
                     font.bold: true
                 }
@@ -1033,11 +1038,11 @@ Item {
                 Item { width: 1; height: 1 }
 
                 Text {
-                    text: root.hasHeavyWeapon ? "[Q] SWITCH" : ""
+                    text: ammoCard.hasMultipleWeapons ? "[Q / WHEEL] SWITCH" : ""
                     color: "#95a5a6"
                     font.pixelSize: 10
                     font.bold: true
-                    visible: root.hasHeavyWeapon
+                    visible: ammoCard.hasMultipleWeapons
                 }
             }
 
@@ -1049,7 +1054,7 @@ Item {
                 // Loaded Ammo
                 Text {
                     text: root.ammo.toString()
-                    color: root.ammo > 0 ? (root.weaponIndex === 1 ? "#00e5ff" : "#ffffff") : "#e74c3c"
+                    color: root.ammo > 0 ? (root.weaponIndex === 2 ? "#ff5722" : (root.weaponIndex === 1 ? "#00e5ff" : "#ffffff")) : "#e74c3c"
                     font.pixelSize: 24
                     font.bold: true
                 }
@@ -1069,7 +1074,7 @@ Item {
                 // Reloading Status Badge
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.isReloading ? "RELOADING" : (root.ammo === 0 ? "PRESS R" : "")
+                    text: root.isReloading ? "RELOADING..." : (root.ammo === 0 ? "PRESS R" : "")
                     color: root.isReloading ? "#f39c12" : "#e74c3c"
                     font.pixelSize: 10
                     font.bold: true
@@ -1077,16 +1082,59 @@ Item {
                 }
             }
 
-            // Magazine Gauge: Discrete Pips for Sniper (<=10) or Segmented Plasma Bar (>10)
+            // Tactical Reload Progress Bar (Synced to active weapon exact reload duration)
+            Item {
+                width: parent.width - 24
+                height: 4
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.isReloading
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "#16181d"
+                    border.color: "#2c313a"
+                    border.width: 1
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 0.5
+                        width: Math.max(0, (parent.width - 1) * Math.min(1.0, Math.max(0.0, root.reloadProgress)))
+                        color: root.weaponIndex === 2 ? "#ff5722" : (root.weaponIndex === 1 ? "#00e5ff" : "#f39c12")
+                    }
+                }
+            }
+
+            // Magazine Gauge: Single Shell (Shotgun), Discrete Pips (Sniper), or Segmented Bar (Plasma)
             Item {
                 width: parent.width
                 height: 8
 
-                // 1. Discrete bullet squares for Sniper Rifle (5 to 10 rounds)
+                // 1. Single Shell indicator for Shotgun (maxAmmo == 1)
+                Rectangle {
+                    anchors.centerIn: parent
+                    visible: root.maxAmmo === 1
+                    width: 38
+                    height: 8
+                    color: root.ammo > 0 ? "#d32f2f" : "#2c3e50"
+                    border.color: root.ammo > 0 ? "#ffd700" : "#1a252f"
+                    border.width: 1
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 8
+                        color: root.ammo > 0 ? "#ffd700" : "#1a252f"
+                    }
+                }
+
+                // 2. Discrete bullet squares for Sniper Rifle (2 to 10 rounds)
                 Row {
                     anchors.centerIn: parent
                     spacing: root.maxAmmo > 5 ? 3 : 4
-                    visible: root.maxAmmo <= 10
+                    visible: root.maxAmmo > 1 && root.maxAmmo <= 10
 
                     Repeater {
                         model: root.maxAmmo
@@ -1101,7 +1149,7 @@ Item {
                     }
                 }
 
-                // 2. Segmented Plasma Bar for Heavy Weapon (30 rounds)
+                // 3. Segmented Plasma Bar for Heavy Weapon (30 rounds)
                 Rectangle {
                     anchors.fill: parent
                     visible: root.maxAmmo > 10
@@ -1120,14 +1168,15 @@ Item {
                 }
             }
 
-            // Dual Arsenal Mini-Status Bar (shows both weapons when Heavy Weapon is owned)
+            // Multi-Arsenal Mini-Status Bar (shows cards for all owned weapons)
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                visible: root.hasHeavyWeapon
+                spacing: 6
+                visible: ammoCard.hasMultipleWeapons
 
+                // Slot 0: Sniper
                 Rectangle {
-                    width: 102
+                    width: (root.hasHeavyWeapon && root.hasShotgun) ? 94 : 102
                     height: 16
                     color: root.weaponIndex === 0 ? "#33e67e22" : "#101216"
                     border.color: root.weaponIndex === 0 ? "#e67e22" : "#2c3e50"
@@ -1135,15 +1184,17 @@ Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: "1: SNIPER " + root.sniperAmmo + "/" + root.sniperReserve
+                        text: "1: RIFLE " + root.sniperAmmo + "/" + root.sniperReserve
                         color: root.weaponIndex === 0 ? "#ffffff" : "#7f8c8d"
-                        font.pixelSize: 9
+                        font.pixelSize: 8
                         font.bold: true
                     }
                 }
 
+                // Slot 1: Plasma (if owned)
                 Rectangle {
-                    width: 102
+                    visible: root.hasHeavyWeapon
+                    width: (root.hasHeavyWeapon && root.hasShotgun) ? 94 : 102
                     height: 16
                     color: root.weaponIndex === 1 ? "#3300e5ff" : "#101216"
                     border.color: root.weaponIndex === 1 ? "#00e5ff" : "#2c3e50"
@@ -1153,7 +1204,25 @@ Item {
                         anchors.centerIn: parent
                         text: "2: PLASMA " + root.heavyAmmo + "/" + root.heavyReserve
                         color: root.weaponIndex === 1 ? "#ffffff" : "#7f8c8d"
-                        font.pixelSize: 9
+                        font.pixelSize: 8
+                        font.bold: true
+                    }
+                }
+
+                // Slot 2: Shotgun (if owned)
+                Rectangle {
+                    visible: root.hasShotgun
+                    width: (root.hasHeavyWeapon && root.hasShotgun) ? 94 : 102
+                    height: 16
+                    color: root.weaponIndex === 2 ? "#33ff5722" : "#101216"
+                    border.color: root.weaponIndex === 2 ? "#ff5722" : "#2c3e50"
+                    border.width: 1
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "3: SHOTGUN " + root.shotgunAmmo + "/" + root.shotgunReserve
+                        color: root.weaponIndex === 2 ? "#ffffff" : "#7f8c8d"
+                        font.pixelSize: 8
                         font.bold: true
                     }
                 }

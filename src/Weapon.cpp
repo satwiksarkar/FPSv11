@@ -1,4 +1,4 @@
-﻿#include "Weapon.h"
+#include "Weapon.h"
 #include <QDebug>
 #include <QtMath>
 
@@ -19,6 +19,8 @@ Weapon::Weapon(const QString &name,
     , m_reloadTime(reloadTime)
     , m_reloadTimer(0.0f)
     , m_isReloading(false)
+    , m_ammoCommitted(false)
+    , m_reloadCommitRatio(0.80f)
 {
     qDebug() << "[Weapon] Initialized:" << m_name << "Ammo:" << m_ammo << "/" << m_reserveAmmo;
 }
@@ -62,6 +64,17 @@ int Weapon::reserveAmmo() const
 bool Weapon::isReloading() const
 {
     return m_isReloading;
+}
+
+float Weapon::reloadTime() const
+{
+    return m_reloadTime;
+}
+
+float Weapon::reloadProgress() const
+{
+    if (!m_isReloading || m_reloadTime <= 0.0f) return 0.0f;
+    return qBound(0.0f, (m_reloadTime - m_reloadTimer) / m_reloadTime, 1.0f);
 }
 
 bool Weapon::canFire() const
@@ -112,9 +125,38 @@ void Weapon::reload()
     }
 
     m_isReloading = true;
+    m_ammoCommitted = false;
     m_reloadTimer = m_reloadTime;
     qDebug() << "[Weapon]" << m_name << "reloading started (" << m_reloadTime << "s)...";
     emit reloadingChanged(m_isReloading);
+    emit reloadProgressChanged(0.0f);
+}
+
+void Weapon::commitReload()
+{
+    if (!m_isReloading || m_ammoCommitted) return;
+
+    m_ammoCommitted = true;
+    int needed = m_maxAmmo - m_ammo;
+    int toLoad = qMin(needed, m_reserveAmmo);
+    m_ammo += toLoad;
+    m_reserveAmmo -= toLoad;
+
+    qDebug() << "[Weapon]" << m_name << "ammo committed! Ammo:" << m_ammo << "/" << m_reserveAmmo;
+    emit ammoChanged(m_ammo, m_reserveAmmo);
+}
+
+void Weapon::cancelReload()
+{
+    if (m_isReloading) {
+        m_isReloading = false;
+        m_reloadTimer = 0.0f;
+        m_ammoCommitted = false;
+        emit reloadingChanged(m_isReloading);
+        emit reloadProgressChanged(0.0f);
+        emit cooldownChanged();
+        qDebug() << "[Weapon]" << m_name << "reload cancelled.";
+    }
 }
 
 void Weapon::update(float deltaTime)
@@ -133,19 +175,26 @@ void Weapon::update(float deltaTime)
     // 2. Process reload timer
     if (m_isReloading) {
         m_reloadTimer -= deltaTime;
+        float progress = qBound(0.0f, (m_reloadTime - m_reloadTimer) / m_reloadTime, 1.0f);
+        emit reloadProgressChanged(progress);
+
+        // Auto-commit at configured phase threshold if not already committed by animation
+        if (!m_ammoCommitted && progress >= m_reloadCommitRatio) {
+            commitReload();
+        }
+
         if (m_reloadTimer <= 0.0f) {
             m_reloadTimer = 0.0f;
             m_isReloading = false;
+            if (!m_ammoCommitted) {
+                commitReload();
+            }
+            m_ammoCommitted = false;
 
-            int needed = m_maxAmmo - m_ammo;
-            int toLoad = qMin(needed, m_reserveAmmo);
-            m_ammo += toLoad;
-            m_reserveAmmo -= toLoad;
-
-            qDebug() << "[Weapon]" << m_name << "reloaded! New ammo:" << m_ammo << "/" << m_reserveAmmo;
+            qDebug() << "[Weapon]" << m_name << "reload complete! Final ammo:" << m_ammo << "/" << m_reserveAmmo;
             emit reloadingChanged(m_isReloading);
+            emit reloadProgressChanged(0.0f);
             emit reloaded();
-            emit ammoChanged(m_ammo, m_reserveAmmo);
             emit cooldownChanged();
         }
     }
@@ -157,10 +206,12 @@ void Weapon::resetAmmo()
     m_reserveAmmo = m_initialReserve;
     m_currentCooldown = 0.0f;
     m_isReloading = false;
+    m_ammoCommitted = false;
     m_reloadTimer = 0.0f;
 
     emit ammoChanged(m_ammo, m_reserveAmmo);
     emit reloadingChanged(m_isReloading);
+    emit reloadProgressChanged(0.0f);
     emit cooldownChanged();
 }
 

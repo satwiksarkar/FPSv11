@@ -1,4 +1,4 @@
-﻿#ifndef WEAPON_H
+#ifndef WEAPON_H
 #define WEAPON_H
 
 #include <QObject>
@@ -20,6 +20,8 @@ class Weapon : public QObject
     Q_PROPERTY(int maxAmmo READ maxAmmo WRITE setMaxAmmo NOTIFY maxAmmoChanged)
     Q_PROPERTY(int reserveAmmo READ reserveAmmo NOTIFY ammoChanged)
     Q_PROPERTY(bool isReloading READ isReloading NOTIFY reloadingChanged)
+    Q_PROPERTY(float reloadTime READ reloadTime CONSTANT)
+    Q_PROPERTY(float reloadProgress READ reloadProgress NOTIFY reloadProgressChanged)
     Q_PROPERTY(bool canFire READ canFire NOTIFY cooldownChanged)
     Q_PROPERTY(float cooldownProgress READ cooldownProgress NOTIFY cooldownChanged)
     Q_PROPERTY(QString weaponName READ weaponName CONSTANT)
@@ -37,6 +39,8 @@ public:
     int maxAmmo() const;
     int reserveAmmo() const;
     bool isReloading() const;
+    float reloadTime() const;
+    float reloadProgress() const;
     bool canFire() const;
     float cooldownProgress() const;
     QString weaponName() const;
@@ -44,6 +48,8 @@ public:
     // Actions
     Q_INVOKABLE virtual bool fire();
     Q_INVOKABLE virtual void reload();
+    Q_INVOKABLE virtual void commitReload();
+    Q_INVOKABLE virtual void cancelReload();
     Q_INVOKABLE virtual void update(float deltaTime);
     Q_INVOKABLE virtual void resetAmmo();
     Q_INVOKABLE void addReserveAmmo(int count);
@@ -57,6 +63,7 @@ signals:
     void ammoChanged(int currentAmmo, int reserve);
     void maxAmmoChanged(int newMaxAmmo);
     void reloadingChanged(bool isReloading);
+    void reloadProgressChanged(float progress);
     void cooldownChanged();
     void outOfAmmo();
 
@@ -73,6 +80,8 @@ protected:
     float m_reloadTime;
     float m_reloadTimer;
     bool m_isReloading;
+    bool m_ammoCommitted;
+    float m_reloadCommitRatio;
 };
 
 #endif // WEAPON_H

@@ -26,6 +26,7 @@ Player::Player(QObject *parent)
     , m_moveRight(false)
     , m_isMoving(false)
     , m_hasHeavyWeapon(false)
+    , m_hasShotgun(false)
     , m_currentWeaponIndex(0)
 {
     // Re-emit HealthSystem events for QML bindings
@@ -460,6 +461,7 @@ void Player::reset()
     m_healthSystem->reset();
     m_inventory->reset();
     m_hasHeavyWeapon = false;
+    m_hasShotgun = false;
     m_currentWeaponIndex = 0;
 
     emit positionChanged(m_position);
@@ -469,6 +471,7 @@ void Player::reset()
     emit groundedChanged(m_isGrounded);
     emit movingChanged(m_isMoving);
     emit hasHeavyWeaponChanged(false);
+    emit hasShotgunChanged(false);
     emit currentWeaponIndexChanged(0);
 }
 
@@ -479,6 +482,16 @@ void Player::setHasHeavyWeapon(bool has)
     if (m_hasHeavyWeapon != has) {
         m_hasHeavyWeapon = has;
         emit hasHeavyWeaponChanged(m_hasHeavyWeapon);
+    }
+}
+
+bool Player::hasShotgun() const { return m_hasShotgun; }
+
+void Player::setHasShotgun(bool has)
+{
+    if (m_hasShotgun != has) {
+        m_hasShotgun = has;
+        emit hasShotgunChanged(m_hasShotgun);
     }
 }
 
@@ -494,12 +507,27 @@ void Player::setCurrentWeaponIndex(int index)
 
 void Player::switchWeapon()
 {
-    if (!m_hasHeavyWeapon) {
+    QList<int> available = { 0 }; // Sniper is always slot 0
+    if (m_hasHeavyWeapon) available.append(1);
+    if (m_hasShotgun) available.append(2);
+
+    if (available.size() <= 1) {
         m_currentWeaponIndex = 0;
         return;
     }
-    m_currentWeaponIndex = (m_currentWeaponIndex == 0) ? 1 : 0;
-    qDebug() << "[Player] Switched active weapon to:" << (m_currentWeaponIndex == 0 ? "Sniper Rifle" : "Plasma Repeater");
+
+    int curIdx = available.indexOf(m_currentWeaponIndex);
+    if (curIdx == -1) {
+        m_currentWeaponIndex = available[0];
+    } else {
+        int nextIdx = (curIdx + 1) % available.size();
+        m_currentWeaponIndex = available[nextIdx];
+    }
+
+    QString wName = (m_currentWeaponIndex == 0) ? QStringLiteral("Sniper Rifle")
+                  : ((m_currentWeaponIndex == 1) ? QStringLiteral("Plasma Repeater")
+                  : QStringLiteral("Shotgun"));
+    qDebug() << "[Player] Switched active weapon to:" << wName << "(Index:" << m_currentWeaponIndex << ")";
     emit currentWeaponIndexChanged(m_currentWeaponIndex);
 }
 
@@ -510,6 +538,17 @@ void Player::giveHeavyWeapon()
         m_currentWeaponIndex = 1; // Auto-equip on pickup
         qDebug() << "[Player] Acquired Heavy Weapon (Plasma Repeater)! Auto-equipped.";
         emit hasHeavyWeaponChanged(true);
+        emit currentWeaponIndexChanged(m_currentWeaponIndex);
+    }
+}
+
+void Player::giveShotgun()
+{
+    if (!m_hasShotgun) {
+        m_hasShotgun = true;
+        m_currentWeaponIndex = 2; // Auto-equip on pickup
+        qDebug() << "[Player] Acquired Shotgun! Auto-equipped.";
+        emit hasShotgunChanged(true);
         emit currentWeaponIndexChanged(m_currentWeaponIndex);
     }
 }

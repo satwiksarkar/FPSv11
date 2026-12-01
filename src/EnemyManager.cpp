@@ -2,6 +2,8 @@
 #include "Player.h"
 #include "GameManager.h"
 #include "GameWorld.h"
+#include "LevelManager.h"
+#include "NetworkManager.h"
 #include "GameConfig.h"
 #include <QDebug>
 #include <QtMath>
@@ -12,6 +14,8 @@
 EnemyManager::EnemyManager(QObject *parent)
     : QObject(parent)
     , m_world(nullptr)
+    , m_networkManager(nullptr)
+    , m_isAuthoritative(true)
     , m_totalKills(0)
     , m_nearestHealth(0)
     , m_nearestMaxHealth(100)
@@ -25,8 +29,7 @@ EnemyManager::EnemyManager(QObject *parent)
     int droneSlots = 16;
     int sentinelSlots = 14;
 
-    for (int i = 0; i < droneSlots; ++i) {
-        Enemy *e = new Enemy(Enemy::EnemyType::Drone, this);
+    auto registerEnemy = [this](Enemy *e) {
         e->setActive(false);
         m_pool.append(e);
 
@@ -37,38 +40,34 @@ EnemyManager::EnemyManager(QObject *parent)
             emit activeCountChanged(activeCount());
         });
 
+        connect(e, &Enemy::activeChanged, this, [this](bool) {
+            emit activeCountChanged(activeCount());
+        });
+
         connect(e, &Enemy::damaged, this, [this, e](int amount, bool isHeadshot) {
             int idx = m_pool.indexOf(e);
             emit enemyDamaged(idx, amount, isHeadshot);
         });
 
-        connect(e, &Enemy::shotFired, this, [this](const QVector3D &from, const QVector3D &targetPos, bool didHit) {
+        connect(e, &Enemy::shotFired, this, [this, e](const QVector3D &from, const QVector3D &targetPos, bool didHit) {
+            int idx = m_pool.indexOf(e);
             emit enemyShotFired();
             emit enemyBulletFired(from, targetPos, didHit);
+            emit enemyBulletFiredWithId(idx, from, targetPos, didHit);
         });
+
+        connect(e, &Enemy::attackedRemotePlayer, this,
+                [this](int targetPlayerId, int damage, float sourceX, float sourceZ) {
+            emit remotePlayerAttacked(targetPlayerId, damage, sourceX, sourceZ);
+        });
+    };
+
+    for (int i = 0; i < droneSlots; ++i) {
+        registerEnemy(new Enemy(Enemy::EnemyType::Drone, this));
     }
 
     for (int i = 0; i < sentinelSlots; ++i) {
-        Enemy *e = new Enemy(Enemy::EnemyType::Sentinel, this);
-        e->setActive(false);
-        m_pool.append(e);
-
-        connect(e, &Enemy::died, this, [this, e]() {
-            m_totalKills++;
-            emit totalKillsChanged(m_totalKills);
-            emit enemyKilled(e);
-            emit activeCountChanged(activeCount());
-        });
-
-        connect(e, &Enemy::damaged, this, [this, e](int amount, bool isHeadshot) {
-            int idx = m_pool.indexOf(e);
-            emit enemyDamaged(idx, amount, isHeadshot);
-        });
-
-        connect(e, &Enemy::shotFired, this, [this](const QVector3D &from, const QVector3D &targetPos, bool didHit) {
-            emit enemyShotFired();
-            emit enemyBulletFired(from, targetPos, didHit);
-        });
+        registerEnemy(new Enemy(Enemy::EnemyType::Sentinel, this));
     }
 
     qDebug() << "[EnemyManager] Pool created with" << m_pool.size() << "enemy slots"
@@ -112,6 +111,19 @@ void EnemyManager::setWorld(GameWorld *world)
     m_world = world;
     for (Enemy *e : m_pool) {
         e->setWorld(world);
+    }
+}
+
+void EnemyManager::setNetworkManager(NetworkManager *nm)
+{
+    m_networkManager = nm;
+}
+
+void EnemyManager::setAuthoritative(bool auth)
+{
+    if (m_isAuthoritative != auth) {
+        m_isAuthoritative = auth;
+        emit authoritativeChanged(m_isAuthoritative);
     }
 }
 
@@ -191,6 +203,17 @@ bool EnemyManager::spawnSentinel(const QVector3D &position,
 void EnemyManager::updateAll(float deltaTime, const QVector3D &playerPos,
                               Player *player, GameManager *gameManager)
 {
+    if (gameManager && (gameManager->isPaused() || gameManager->isStoryText())) return;
+    if (player && !player->isDead()) {
+        alertEnemiesInSameRoom(playerPos);
+    }
+    updateAllMultiplayer(deltaTime, playerPos, player, gameManager, false);
+}
+
+void EnemyManager::updateAllMultiplayer(float deltaTime, const QVector3D &playerPos,
+                                        Player *player, GameManager *gameManager,
+                                        bool localPlayerDowned)
+{
     // Skip updates when paused or in story text
     if (gameManager && (gameManager->isPaused() || gameManager->isStoryText())) return;
 
@@ -198,14 +221,104 @@ void EnemyManager::updateAll(float deltaTime, const QVector3D &playerPos,
         m_targetTimer -= deltaTime;
     }
 
+    QList<Enemy::TargetInfo> targets;
+    Enemy::TargetInfo hostTarget;
+    hostTarget.id = m_networkManager ? m_networkManager->localPlayerId() : 1;
+    hostTarget.position = playerPos;
+    hostTarget.isAlive = (player && !player->isDead() && !localPlayerDowned);
+    hostTarget.localPlayer = player;
+    targets.append(hostTarget);
+
+    if (m_networkManager && m_networkManager->isMultiplayer()) {
+        const QList<NetworkManager::RemotePlayerState> remotes = m_networkManager->remotePlayerStateList();
+        for (const auto &rp : remotes) {
+            Enemy::TargetInfo rt;
+            rt.id = rp.id;
+            rt.position = QVector3D(rp.x, rp.y, rp.z);
+            rt.isAlive = (!rp.isDead && !rp.isDowned);
+            rt.localPlayer = nullptr;
+            targets.append(rt);
+        }
+
+        static float s_mpTargetLogTimer = 0.0f;
+        s_mpTargetLogTimer += deltaTime;
+        if (s_mpTargetLogTimer >= 2.0f) {
+            s_mpTargetLogTimer = 0.0f;
+            int livingCount = 0;
+            for (const auto &t : targets) {
+                if (t.isAlive) livingCount++;
+            }
+            qDebug() << "[MP-HOST] livingTargets.length =" << livingCount
+                     << "(total entries:" << targets.size()
+                     << ", remotes:" << remotes.size() << ")";
+        }
+    }
+
+    if (m_world && m_world->levelManager()) {
+        for (const auto &t : targets) {
+            if (t.isAlive) {
+                alertEnemiesInSameRoom(t.position);
+            }
+        }
+    }
+
     for (Enemy *e : m_pool) {
         if (e->isActive() && !e->isDead()) {
-            e->update(deltaTime, playerPos, player, gameManager);
+            e->updateWithTargets(deltaTime, targets, gameManager);
         }
     }
 
     // Update nearest enemy info for HUD
     updateNearestEnemy(playerPos);
+}
+
+void EnemyManager::updateRemoteEnemies(float deltaTime, const QVector3D &playerPos)
+{
+    if (m_targetTimer > 0.0f) {
+        m_targetTimer -= deltaTime;
+    }
+
+    for (Enemy *e : m_pool) {
+        if (e->isActive()) {
+            e->interpolateRemote(deltaTime);
+        }
+    }
+
+    updateNearestEnemy(playerPos);
+}
+
+void EnemyManager::reportClientHit(Enemy *e, int damage, bool isHeadshot)
+{
+    int idx = indexOfEnemy(e);
+    if (idx >= 0) {
+        emit clientEnemyHit(idx, damage, isHeadshot);
+    }
+}
+
+void EnemyManager::alertEnemiesInArea(const QRectF &bounds, const QVector3D &playerPos)
+{
+    for (Enemy *e : m_pool) {
+        if (!e->isActive() || e->isDead()) continue;
+
+        QVector3D pos = e->position();
+        if (bounds.contains(pos.x(), pos.z())) {
+            e->engageTarget(playerPos);
+        }
+    }
+}
+
+void EnemyManager::alertEnemiesInSameRoom(const QVector3D &playerPos)
+{
+    if (!m_world || !m_world->levelManager()) return;
+    LevelManager *lm = m_world->levelManager();
+
+    for (Enemy *e : m_pool) {
+        if (!e->isActive() || e->isDead()) continue;
+
+        if (lm->isInSameRoom(playerPos, e->position())) {
+            e->engageTarget(playerPos);
+        }
+    }
 }
 
 // ==================== CLEAR ALL ====================

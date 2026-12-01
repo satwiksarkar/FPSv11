@@ -41,6 +41,7 @@ qt_add_qml_module(FPSLabGame
         qml/AdminClueDialog.qml
         qml/Minimap.qml
         qml/IntroSlideshow.qml
+        qml/LevelBriefingOverlay.qml
         qml/SurvivorModel.qml
         qml/MultiplayerLobby.qml
     RESOURCES
@@ -102,6 +103,12 @@ qt_add_qml_module(FPSLabGame
         assets/sounds/prologue_alarm.wav
         assets/sounds/prologue_tick.wav
         assets/sounds/prologue_impact.wav
+        "assets/level_intro/level 1/1.png"
+        "assets/level_intro/level 1/2.png"
+        "assets/level_intro/level 1/3.png"
+        "assets/level_intro/level 1/4.png"
+        "assets/level_intro/level 2.png"
+        "assets/level_intro/level 3.png"
         assets/CREDITS.txt
     SOURCES
         src/GameConfig.h
@@ -123,6 +130,8 @@ qt_add_qml_module(FPSLabGame
         src/Sniper.cpp
         src/HeavyWeapon.h
         src/HeavyWeapon.cpp
+        src/Shotgun.h
+        src/Shotgun.cpp
         src/Enemy.h
         src/Enemy.cpp
         src/EnemyManager.h

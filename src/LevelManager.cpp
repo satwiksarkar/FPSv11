@@ -20,14 +20,15 @@ LevelManager::LevelManager(QObject *parent)
     , m_exitDenyNotified(false)
     , m_loadingBayTriggered(false)
     , m_heavyWeaponCollected(false)
+    , m_shotgunCollected(false)
     , m_playerCount(1)
     , m_level1Variant(1)
     , m_levelTime(0.0f)
-    , m_gasLeakTriggerTime(135.0f)
+    , m_gasLeakTriggerTime(1e9f)
     , m_gasLeakActive(false)
-    , m_gasLeakResolved(false)
-    , m_gasLeakTimeRemaining(30.0f)
-    , m_gasLeakRepairStage(0)
+    , m_gasLeakResolved(true)
+    , m_gasLeakTimeRemaining(9999.0f)
+    , m_gasLeakRepairStage(3)
     , m_gasStationPos(3850.0f, 0.0f, 3150.0f)
     , m_gasLeakRoomName(QStringLiteral("GAS CONTROL ROOM"))
     , m_keyMasks{0, 0, 0, 0}
@@ -102,7 +103,11 @@ void LevelManager::loadLevel(int levelIndex, bool resetLevelKeys)
 
     if (levelIndex == 1) {
         m_heavyWeaponCollected = false;
+        m_shotgunCollected = false;
+        m_consumedShotgunAmmo.clear();
         emit heavyWeaponCollectedChanged();
+        emit shotgunCollectedChanged();
+        emit shotgunAmmoBoxesChanged();
 
         m_level1Variant = (m_playerCount >= 3) ? 2 : 1;
         emit level1VariantChanged(m_level1Variant);
@@ -166,6 +171,14 @@ void LevelManager::loadLevel(int levelIndex, bool resetLevelKeys)
     if (m_currentLevel == 3) {
         m_bossCompleted = m_bossArena ? m_bossArena->isBossDefeated() : false;
         m_activeVentsRemaining = m_bossArena ? m_bossArena->activeVentsCount() : 4;
+    } else if (m_currentLevel == 2) {
+        m_shotgunCollected = false;
+        m_consumedShotgunAmmo.clear();
+        m_shotgunAmmoSpawns = LevelData::getLevel2ShotgunAmmoSpawns();
+        emit shotgunCollectedChanged();
+        emit shotgunAmmoBoxesChanged();
+        m_bossCompleted = false;
+        m_activeVentsRemaining = 0;
     } else {
         m_bossCompleted = false;
         m_activeVentsRemaining = 0;
@@ -255,6 +268,137 @@ bool LevelManager::isSolidTile(int row, int col) const
     return false;
 }
 
+bool LevelManager::isDoorTile(int row, int col) const
+{
+    if (getTile(row, col) == TileCode::Door) return true;
+    if (doorAtTile(row, col) != nullptr) return true;
+    return false;
+}
+
+bool LevelManager::isInStorageRoom(const QVector3D &pos) const
+{
+    if (m_currentLevel != 1) return false;
+    return (pos.x() >= 1650.0f && pos.x() <= 3150.0f &&
+            pos.z() >= 550.0f && pos.z() <= 1450.0f);
+}
+
+bool LevelManager::isInSameRoom(const QVector3D &posA, const QVector3D &posB) const
+{
+    float bs = GameConfig::BLOCK_SIZE;
+    int mapW = this->mapWidth();
+    int mapH = this->mapHeight();
+
+    int startCol = qFloor(posA.x() / bs);
+    int startRow = qFloor(posA.z() / bs);
+    int endCol = qFloor(posB.x() / bs);
+    int endRow = qFloor(posB.z() / bs);
+
+    if (startCol < 0 || startCol >= mapW || startRow < 0 || startRow >= mapH) return false;
+    if (endCol < 0 || endCol >= mapW || endRow < 0 || endRow >= mapH) return false;
+
+    if (startCol == endCol && startRow == endRow) return true;
+
+    // Specific room fast checks for Level 1:
+    if (m_currentLevel == 1) {
+        // 1. Storage Room: rows 6..13, cols 17..30
+        bool aInStorage = (startRow >= 6 && startRow <= 13 && startCol >= 17 && startCol <= 30);
+        bool bInStorage = (endRow >= 6 && endRow <= 13 && endCol >= 17 && endCol <= 30);
+        if (aInStorage && bInStorage) return true;
+        if (aInStorage != bInStorage) return false;
+
+        // 2. Key 1 Sphinx Vault: rows 27..36, cols 5..15
+        bool aInK1 = (startRow >= 27 && startRow <= 36 && startCol >= 5 && startCol <= 15);
+        bool bInK1 = (endRow >= 27 && endRow <= 36 && endCol >= 5 && endCol <= 15);
+        if (aInK1 && bInK1) return true;
+        if (aInK1 != bInK1) return false;
+
+        // 3. Key 2 Shooting Gallery / Laser Cage: rows 27..36, cols 32..42
+        bool aInK2 = (startRow >= 27 && startRow <= 36 && startCol >= 32 && startCol <= 42);
+        bool bInK2 = (endRow >= 27 && endRow <= 36 && endCol >= 32 && endCol <= 42);
+        if (aInK2 && bInK2) return true;
+        if (aInK2 != bInK2) return false;
+
+        // 4. Key 3 Sentinel Patrol Alcove: rows 6..17, cols 5..15
+        bool aInK3 = (startRow >= 6 && startRow <= 17 && startCol >= 5 && startCol <= 15);
+        bool bInK3 = (endRow >= 6 && endRow <= 17 && endCol >= 5 && endCol <= 15);
+        if (aInK3 && bInK3) return true;
+        if (aInK3 != bInK3) return false;
+
+        // 5. Key 4 Mixed Vault: rows 6..17, cols 32..42
+        bool aInK4 = (startRow >= 6 && startRow <= 17 && startCol >= 32 && startCol <= 42);
+        bool bInK4 = (endRow >= 6 && endRow <= 17 && endCol >= 32 && endCol <= 42);
+        if (aInK4 && bInK4) return true;
+        if (aInK4 != bInK4) return false;
+
+        // 6. Spawn Room: rows 40..44, cols 21..25
+        bool aInSpawn = (startRow >= 40 && startRow <= 44 && startCol >= 21 && startCol <= 25);
+        bool bInSpawn = (endRow >= 40 && endRow <= 44 && endCol >= 21 && endCol <= 25);
+        if (aInSpawn && bInSpawn) return true;
+        if (aInSpawn != bInSpawn) return false;
+    }
+
+    // Distance threshold: rooms are at most 25 tiles across
+    int manhattan = qAbs(startCol - endCol) + qAbs(startRow - endRow);
+    if (manhattan > 25) return false;
+
+    // General BFS flood fill: explore through non-solid floor tiles without crossing door tiles
+    int totalCells = mapW * mapH;
+    static std::vector<uint32_t> s_roomVisited;
+    static uint32_t s_roomVisitToken = 0;
+    static std::vector<int> s_roomQueue;
+
+    if (static_cast<int>(s_roomVisited.size()) < totalCells) {
+        s_roomVisited.resize(totalCells, 0);
+        s_roomQueue.resize(totalCells, 0);
+    }
+
+    s_roomVisitToken++;
+    if (s_roomVisitToken == 0) {
+        std::fill(s_roomVisited.begin(), s_roomVisited.end(), 0);
+        s_roomVisitToken = 1;
+    }
+
+    int startIdx = startRow * mapW + startCol;
+    int endIdx = endRow * mapW + endCol;
+
+    int qHead = 0;
+    int qTail = 0;
+    s_roomQueue[qTail++] = startIdx;
+    s_roomVisited[startIdx] = s_roomVisitToken;
+
+    const int dRow[4] = {-1, 1, 0, 0};
+    const int dCol[4] = {0, 0, -1, 1};
+
+    while (qHead < qTail) {
+        int cur = s_roomQueue[qHead++];
+        if (cur == endIdx) {
+            return true;
+        }
+
+        int curRow = cur / mapW;
+        int curCol = cur % mapW;
+
+        for (int i = 0; i < 4; ++i) {
+            int nr = curRow + dRow[i];
+            int nc = curCol + dCol[i];
+            if (nr < 0 || nr >= mapH || nc < 0 || nc >= mapW) continue;
+
+            int nIdx = nr * mapW + nc;
+            if (s_roomVisited[nIdx] == s_roomVisitToken) continue;
+
+            // Stop at walls
+            if (isStaticSolidTile(nr, nc)) continue;
+            // Stop at doors (doorways separate rooms)
+            if (isDoorTile(nr, nc)) continue;
+
+            s_roomVisited[nIdx] = s_roomVisitToken;
+            s_roomQueue[qTail++] = nIdx;
+        }
+    }
+
+    return false;
+}
+
 bool LevelManager::checkExitReached(const QVector3D &playerPos, bool playerAlive)
 {
     if (m_exitTriggered || !playerAlive) {
@@ -312,6 +456,7 @@ bool LevelManager::consumeAmmoTile(float x, float z)
                     m_consumedAmmoTiles.insert(key);
                     QVector3D tilePos((col + 0.5f) * GameConfig::BLOCK_SIZE, 0.0f, (row + 0.5f) * GameConfig::BLOCK_SIZE);
                     emit ammoTileCollected(tilePos);
+                    emit ammoTileKeyCollected(key);
                     qDebug() << "[LevelManager] Ammo pickup tile collected at (" << row << "," << col << ")";
                     return true;
                 }
@@ -319,6 +464,27 @@ bool LevelManager::consumeAmmoTile(float x, float z)
         }
     }
     return false;
+}
+
+void LevelManager::markAmmoTileConsumed(int tileKey)
+{
+    if (tileKey >= 0 && !m_consumedAmmoTiles.contains(tileKey)) {
+        m_consumedAmmoTiles.insert(tileKey);
+        int mapW = qMax(1, mapWidth());
+        int row = tileKey / mapW;
+        int col = tileKey % mapW;
+        QVector3D tilePos((col + 0.5f) * GameConfig::BLOCK_SIZE, 0.0f, (row + 0.5f) * GameConfig::BLOCK_SIZE);
+        emit ammoTileCollected(tilePos);
+    }
+}
+
+QVariantList LevelManager::consumedAmmoTiles() const
+{
+    QVariantList list;
+    for (int k : m_consumedAmmoTiles) {
+        list.append(k);
+    }
+    return list;
 }
 
 bool LevelManager::isAmmoTileConsumed(int row, int col) const
@@ -418,6 +584,109 @@ bool LevelManager::consumeHeavyWeaponTile(float x, float z)
     }
 
     return false;
+}
+
+void LevelManager::setHeavyWeaponCollected(bool collected)
+{
+    if (m_heavyWeaponCollected != collected) {
+        m_heavyWeaponCollected = collected;
+        emit heavyWeaponCollectedChanged();
+    }
+}
+
+bool LevelManager::isShotgunCollected() const
+{
+    return m_shotgunCollected;
+}
+
+void LevelManager::setShotgunCollected(bool collected)
+{
+    if (m_shotgunCollected != collected) {
+        m_shotgunCollected = collected;
+        emit shotgunCollectedChanged();
+    }
+}
+
+QVector3D LevelManager::shotgunSpawnPosition() const
+{
+    return LevelData::getLevel2ShotgunSpawn();
+}
+
+QVariantList LevelManager::shotgunAmmoBoxes() const
+{
+    QVariantList list;
+    if (m_currentLevel != 2) return list;
+
+    for (int i = 0; i < m_shotgunAmmoSpawns.size(); ++i) {
+        if (!m_consumedShotgunAmmo.contains(i)) {
+            QVariantMap m;
+            m[QStringLiteral("index")] = i;
+            m[QStringLiteral("x")] = m_shotgunAmmoSpawns[i].x();
+            m[QStringLiteral("y")] = m_shotgunAmmoSpawns[i].y();
+            m[QStringLiteral("z")] = m_shotgunAmmoSpawns[i].z();
+            list.append(m);
+        }
+    }
+    return list;
+}
+
+bool LevelManager::consumeShotgunTile(float x, float z)
+{
+    if (m_currentLevel != 2 || m_shotgunCollected) {
+        return false;
+    }
+
+    QVector3D spawnPos = shotgunSpawnPosition();
+    float dx = x - spawnPos.x();
+    float dz = z - spawnPos.z();
+    if ((dx * dx + dz * dz) <= (80.0f * 80.0f)) {
+        m_shotgunCollected = true;
+        emit shotgunCollectedChanged();
+        qDebug() << "[LevelManager] Shotgun collected at" << spawnPos;
+        return true;
+    }
+    return false;
+}
+
+int LevelManager::consumeShotgunAmmoTile(float x, float z)
+{
+    if (m_currentLevel != 2) return -1;
+
+    for (int i = 0; i < m_shotgunAmmoSpawns.size(); ++i) {
+        if (m_consumedShotgunAmmo.contains(i)) continue;
+
+        float dx = x - m_shotgunAmmoSpawns[i].x();
+        float dz = z - m_shotgunAmmoSpawns[i].z();
+        if ((dx * dx + dz * dz) <= (80.0f * 80.0f)) {
+            m_consumedShotgunAmmo.insert(i);
+            emit shotgunAmmoBoxesChanged();
+            qDebug() << "[LevelManager] Shotgun Cartridges box" << i << "collected at" << m_shotgunAmmoSpawns[i];
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool LevelManager::isShotgunAmmoCollected(int index) const
+{
+    return m_consumedShotgunAmmo.contains(index);
+}
+
+void LevelManager::markShotgunAmmoConsumed(int index)
+{
+    if (index >= 0 && !m_consumedShotgunAmmo.contains(index)) {
+        m_consumedShotgunAmmo.insert(index);
+        emit shotgunAmmoBoxesChanged();
+    }
+}
+
+QVariantList LevelManager::consumedShotgunAmmoList() const
+{
+    QVariantList list;
+    for (int idx : m_consumedShotgunAmmo) {
+        list.append(idx);
+    }
+    return list;
 }
 
 bool LevelManager::checkTriggerTrap(const QVector3D &playerPos, float playerYaw)
@@ -1142,6 +1411,57 @@ bool LevelManager::interactWithTargetDoor(const QVector3D &playerPos,
     return opening;
 }
 
+bool LevelManager::setDoorOpenRemote(int index, bool open)
+{
+    Door *door = doorAt(index);
+    if (!door) return false;
+
+    if (open) {
+        if (door->doorState() == Door::DoorState::Locked ||
+            door->doorState() == Door::DoorState::Closed ||
+            door->doorState() == Door::DoorState::Closing) {
+            if (door->doorState() == Door::DoorState::Closing) {
+                door->setOpen(true);
+                return true;
+            }
+            return door->tryOpen(true, QString());
+        }
+        return false;
+    } else {
+        if (door->doorState() == Door::DoorState::Open ||
+            door->doorState() == Door::DoorState::Opening) {
+            if (door->doorState() == Door::DoorState::Opening) {
+                door->setOpen(false);
+                return true;
+            }
+            return door->tryClose(false);
+        }
+        return false;
+    }
+}
+
+void LevelManager::reconcileDoorState(int index, bool shouldBeOpen)
+{
+    Door *door = doorAt(index);
+    if (!door) return;
+
+    if (shouldBeOpen) {
+        if (door->doorState() != Door::DoorState::Open &&
+            door->doorState() != Door::DoorState::Opening) {
+            door->tryOpen(true, QString());
+        }
+    } else {
+        if (door->doorState() == Door::DoorState::Open ||
+            door->doorState() == Door::DoorState::Opening) {
+            if (door->doorState() == Door::DoorState::Opening) {
+                door->setOpen(false);
+            } else {
+                door->tryClose(false);
+            }
+        }
+    }
+}
+
 // ==================== MISSION KEY PROGRESSION SYSTEM (DAY 2) ====================
 
 int LevelManager::popcount4(int mask) const
@@ -1368,6 +1688,31 @@ bool LevelManager::collectKey(int keyIndex, bool playerAlive)
     return true;
 }
 
+bool LevelManager::collectKeyRemote(int keyIndex)
+{
+    if (m_currentLevel < 1 || m_currentLevel > m_maxLevels || keyIndex < 0 || keyIndex >= 4) {
+        return false;
+    }
+
+    int &mask = m_keyMasks[static_cast<size_t>(m_currentLevel)];
+    const int bit = (1 << keyIndex);
+    if ((mask & bit) != 0) {
+        return false;
+    }
+
+    mask |= bit;
+    syncKeysFromMask();
+
+    const int count = popcount4(mask);
+    if (m_targetDoor && m_targetDoor->doorState() == Door::DoorState::Locked) {
+        updateInteractionPrompt(QVector3D(), nullptr);
+    }
+
+    emit missionKeysChanged(m_currentLevel, count, mask);
+    emit missionProgressChanged();
+    return true;
+}
+
 void LevelManager::resetCurrentLevelKeys()
 {
     resetMissionKeys(m_currentLevel);
@@ -1551,82 +1896,42 @@ QVector3D LevelManager::gasStationPosition() const
 
 void LevelManager::triggerGasLeakEmergency()
 {
-    if (m_currentLevel != 2 || m_gasLeakActive) return;
-    m_gasLeakActive = true;
-    m_gasLeakTimeRemaining = 30.0f;
-    m_gasLeakRepairStage = 0;
-    emit gasEmergencyTriggered();
-    emit gasEmergencyChanged();
-    qDebug() << "[LevelManager] CRITICAL GAS LEAK EMERGENCY TRIGGERED in" << m_gasLeakRoomName;
+    // Permanently disabled per player preference
+    m_gasLeakActive = false;
+    m_gasLeakResolved = true;
 }
 
 void LevelManager::purgeGasEmergency()
 {
-    if (!m_gasLeakActive) return;
     m_gasLeakActive = false;
     m_gasLeakResolved = true;
-    emit gasEmergencyResolved();
     emit gasEmergencyChanged();
-    emit doorInteractionFeedback(QStringLiteral("ATMOSPHERE RESTORED. HAZARD NEUTRALIZED. (+100 PTS)"), QStringLiteral("#2ecc71"));
-    qDebug() << "[LevelManager] Gas emergency resolved!";
 }
 
 void LevelManager::resetGasEmergency()
 {
     m_levelTime = 0.0f;
     m_gasLeakActive = false;
-    if (m_currentLevel == 2) {
-        m_gasLeakResolved = false;
-        m_gasLeakRepairStage = 0;
-        m_gasLeakTimeRemaining = 30.0f;
-        m_gasLeakTriggerTime = 135.0f;
-    } else {
-        m_gasLeakResolved = true;
-        m_gasLeakRepairStage = 3;
-        m_gasLeakTimeRemaining = 9999.0f;
-        m_gasLeakTriggerTime = 1e9f;
-    }
+    m_gasLeakResolved = true;
+    m_gasLeakRepairStage = 3;
+    m_gasLeakTimeRemaining = 9999.0f;
+    m_gasLeakTriggerTime = 1e9f;
     emit gasEmergencyChanged();
 }
 
 void LevelManager::interactGasStation(const QVector3D &playerPos)
 {
-    if (m_currentLevel != 2 || !m_gasLeakActive) return;
-    float dist = (playerPos - m_gasStationPos).length();
-    if (dist > 250.0f) return;
-
-    m_gasLeakRepairStage++;
-    if (m_gasLeakRepairStage >= 3) {
-        purgeGasEmergency();
-    } else {
-        emit gasEmergencyChanged();
-        emit doorInteractionFeedback(QStringLiteral("GAS REPAIR STAGE %1/3 COMPLETE").arg(m_gasLeakRepairStage), QStringLiteral("#f1c40f"));
-    }
+    Q_UNUSED(playerPos);
+    // Disabled
 }
 
 void LevelManager::updateGasEmergency(float deltaTime, Player *player)
 {
-    if (m_currentLevel != 2 || deltaTime <= 0.0f) return;
-
-    if (!m_gasLeakActive && !m_gasLeakResolved) {
-        m_levelTime += deltaTime;
-        if (m_levelTime >= m_gasLeakTriggerTime) {
-            triggerGasLeakEmergency();
-        }
-    } else if (m_gasLeakActive) {
-        m_gasLeakTimeRemaining -= deltaTime;
-        if (m_gasLeakTimeRemaining <= 0.0f) {
-            m_gasLeakTimeRemaining = 0.0f;
-            emit gasEmergencyFatal();
-            emit gasEmergencyChanged();
-            if (player && !player->isDead()) {
-                qDebug() << "[LevelManager] GAS LEAK TIMEOUT: Squad wipe fatal asphyxiation!";
-                player->takeDamage(9999);
-            }
-        } else {
-            emit gasEmergencyChanged();
-        }
-    }
+    Q_UNUSED(deltaTime);
+    Q_UNUSED(player);
+    // Permanently disabled per player preference
+    m_gasLeakActive = false;
+    m_gasLeakResolved = true;
 }
 
 // ==================== LEVEL 1: MULTI-HEIGHT QUERIES ====================
@@ -1740,6 +2045,36 @@ bool LevelManager::destroyRelay(int index)
     return true;
 }
 
+bool LevelManager::destroyRelayRemote(int index)
+{
+    if (index < 0 || index >= m_powerRelays.size() || m_powerRelays[index].destroyed) return false;
+    m_powerRelays[index].destroyed = true;
+    emit relaysChanged();
+
+    int remaining = relaysRemaining();
+    if (remaining == 0 && m_laserCageActive) {
+        m_laserCageActive = false;
+        emit laserCageChanged();
+    }
+    return true;
+}
+
+void LevelManager::reconcileRelays(const QVariantList &destroyedIndices, bool laserCageActive)
+{
+    bool changed = false;
+    for (const QVariant &v : destroyedIndices) {
+        int idx = v.toInt();
+        if (idx >= 0 && idx < m_powerRelays.size() && !m_powerRelays[idx].destroyed) {
+            m_powerRelays[idx].destroyed = true;
+            changed = true;
+        }
+    }
+    if (changed) {
+        emit relaysChanged();
+    }
+    setLaserCageActive(laserCageActive);
+}
+
 // ==================== LEVEL 1: 4-DIGIT ENVIRONMENTAL CODE ====================
 
 int LevelManager::k1Digit() const { return m_k1Digit; }
@@ -1789,7 +2124,7 @@ bool LevelManager::submitOverrideCode(const QString &code)
         // Unlock Exit Elevator door (door 0)
         Door *exitDoor = doorAt(0);
         if (exitDoor) {
-            exitDoor->open();
+            exitDoor->tryOpen(true);
         }
         return true;
     } else {
@@ -1868,20 +2203,26 @@ bool LevelManager::isStorageAmbushTriggered() const
 
 void LevelManager::checkStorageAmbush(const QVector3D &playerPos, EnemyManager *enemyMgr)
 {
-    if (m_currentLevel != 1 || m_storageAmbushTriggered) return;
+    if (m_currentLevel != 1) return;
 
-    float bs = GameConfig::BLOCK_SIZE;
-    // Storage Room bounding box: rows 6..13, cols 17..30
-    float minX = 17.0f * bs;
-    float maxX = 31.0f * bs;
-    float minZ = 6.0f * bs;
-    float maxZ = 14.0f * bs;
+    float minX = 1650.0f;
+    float maxX = 3150.0f;
+    float minZ = 550.0f;
+    float maxZ = 1450.0f;
 
     if (playerPos.x() >= minX && playerPos.x() <= maxX && playerPos.z() >= minZ && playerPos.z() <= maxZ) {
-        m_storageAmbushTriggered = true;
-        emit storageAmbushTriggeredChanged();
-        emit storageAmbushTriggered();
-        emit doorInteractionFeedback(QStringLiteral("STORAGE WAREHOUSE DEFENSES ALERTED!"), QStringLiteral("#e74c3c"));
+        if (!m_storageAmbushTriggered) {
+            m_storageAmbushTriggered = true;
+            emit storageAmbushTriggeredChanged();
+            emit storageAmbushTriggered();
+            emit doorInteractionFeedback(QStringLiteral("STORAGE WAREHOUSE DEFENSES ALERTED!"), QStringLiteral("#e74c3c"));
+            qDebug() << "[LevelManager] Player entered STORAGE ROOM! Defenses triggered.";
+        }
+        if (enemyMgr) {
+            // All enemies inside the storage warehouse immediately engage and attack
+            QRectF storageBounds(minX, minZ, maxX - minX, maxZ - minZ);
+            enemyMgr->alertEnemiesInArea(storageBounds, playerPos);
+        }
     }
 }
 

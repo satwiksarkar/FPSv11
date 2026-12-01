@@ -23,6 +23,7 @@ class NetworkManager : public QObject
     Q_PROPERTY(bool isMultiplayer READ isMultiplayer NOTIFY isMultiplayerChanged)
     Q_PROPERTY(bool isHost READ isHost NOTIFY isHostChanged)
     Q_PROPERTY(int localPlayerId READ localPlayerId NOTIFY localPlayerIdChanged)
+    Q_PROPERTY(int myPlayerId READ localPlayerId NOTIFY localPlayerIdChanged)
     Q_PROPERTY(int playerCount READ playerCount NOTIFY playerCountChanged)
     Q_PROPERTY(QString lobbyCode READ lobbyCode NOTIFY lobbyCodeChanged)
     Q_PROPERTY(QString hostAddress READ hostAddress NOTIFY hostAddressChanged)
@@ -34,6 +35,25 @@ class NetworkManager : public QObject
     Q_PROPERTY(QVariantList discoveredLobbies READ discoveredLobbies NOTIFY discoveredLobbiesChanged)
 
 public:
+    struct RemotePlayerState {
+        int id;
+        QString name;
+        QString colorHex;
+        float x;
+        float y;
+        float z;
+        float yaw;
+        float pitch;
+        bool isMoving;
+        bool isShooting;
+        bool isCrouching;
+        bool isDead;
+        bool isDowned;
+        int health;
+        int weaponIndex;
+        qint64 lastUpdateMs;
+    };
+
     explicit NetworkManager(QObject *parent = nullptr);
     ~NetworkManager() override;
 
@@ -48,6 +68,7 @@ public:
     bool gameStarted() const { return m_gameStarted; }
     QVariantList players() const;
     QVariantList remotePlayers() const;
+    QList<RemotePlayerState> remotePlayerStateList() const { return m_remotePlayerStates.values(); }
     QVariantList discoveredLobbies() const;
 
     Q_INVOKABLE void hostLobby();
@@ -63,11 +84,16 @@ public:
     Q_INVOKABLE void sendShootEvent(const QVector3D &from, const QVector3D &dir, int weaponIndex);
     Q_INVOKABLE void sendKeyCollected(int keyIndex, const QString &keyName);
     Q_INVOKABLE void sendDoorState(int doorId, bool open);
-    Q_INVOKABLE void sendEnemyHit(int enemyIndex, float damage);
+    Q_INVOKABLE void sendDoorToggle(int doorId, bool isOpen);
+    Q_INVOKABLE void sendPickupTaken(const QString &category, int pickupId);
+    Q_INVOKABLE void sendEnemyHit(int enemyIndex, float damage, bool isHeadshot = false);
     Q_INVOKABLE void sendLevelAdvance(int nextLevel);
 
     // Host-Authoritative Synchronization
     Q_INVOKABLE void broadcastEnemiesSync(const QJsonArray &enemies);
+    Q_INVOKABLE void broadcastEnemyShoot(int enemyId, float fx, float fy, float fz,
+                                           float tx, float ty, float tz, bool didHit);
+    Q_INVOKABLE void sendPlayerDamaged(int targetId, int damage, float sourceX, float sourceZ);
     Q_INVOKABLE void broadcastWorldSnapshot(const QJsonObject &snapshot);
     Q_INVOKABLE void sendWorldEvent(const QString &category, int entityId, int state);
     Q_INVOKABLE void sendReviveProgress(int targetId, float progress);
@@ -94,7 +120,12 @@ signals:
     void remotePlayerShotFired(int playerId, const QVector3D &from, const QVector3D &dir, int weaponIndex);
     void remoteKeyCollected(int keyIndex, const QString &keyName);
     void remoteDoorTriggered(int doorId, bool open);
+    void remotePickupTaken(const QString &category, int pickupId);
     void remoteEnemyDamaged(int enemyIndex, float damage);
+    void remoteEnemyHitReceived(int enemyIndex, int damage, bool isHeadshot, int attackerId);
+    void remoteEnemyShootReceived(int enemyId, const QVector3D &from, const QVector3D &targetPos, bool didHit);
+    void remotePlayerDamaged(int targetId, int damage, float sourceX, float sourceZ);
+    void playerDamaged(int targetId, int damage, float sourceX, float sourceZ);
     void gameStartRequested(int levelIndex);
     void levelAdvanceRequested(int nextLevel);
 
@@ -123,25 +154,6 @@ private:
         bool isHost;
         bool isReady;
         qint64 lastSeenMs;
-    };
-
-    struct RemotePlayerState {
-        int id;
-        QString name;
-        QString colorHex;
-        float x;
-        float y;
-        float z;
-        float yaw;
-        float pitch;
-        bool isMoving;
-        bool isShooting;
-        bool isCrouching;
-        bool isDead;
-        bool isDowned;
-        int health;
-        int weaponIndex;
-        qint64 lastUpdateMs;
     };
 
     struct DiscoveredLobby {

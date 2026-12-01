@@ -31,11 +31,18 @@ Enemy::Enemy(EnemyType type, QObject *parent)
     , m_isShooting(false)
     , m_muzzleFlashTimer(0.0f)
     , m_canShoot(false)
+    , m_bfsPath()
     , m_currentPathIndex(0)
+    , m_preferredTargetId(-1)
+    , m_aggroPriorityTimer(0.0f)
+    , m_remoteTargetPos(0.0f, 0.0f, 0.0f)
+    , m_remoteTargetRotY(0.0f)
+    , m_hasRemoteTarget(false)
     , m_spawnPosition(0.0f, 0.0f, 0.0f)
     , m_currentPatrolIndex(0)
     , m_isLeashed(false)
     , m_leashBounds()
+    , m_hasAggro(false)
 {
     // Set type-specific constants
     if (m_type == EnemyType::Drone) {
@@ -44,9 +51,9 @@ Enemy::Enemy(EnemyType type, QObject *parent)
         m_attackRange = GameConfig::DRONE_ATTACK_RANGE;
         m_attackCooldown = GameConfig::DRONE_ATTACK_COOLDOWN;
         m_attackDamage = GameConfig::DRONE_MELEE_DAMAGE;
-        m_detectRange = 2500.0f;        // ~25 blocks detect range for Drones
+        m_detectRange = GameConfig::DRONE_DETECT_RANGE;        // Expanded detect range for Drones
         m_canShoot = false;             // Default melee drone, set to true for shooter drones
-        m_shootRange = 1200.0f;         // Range for shooter drone variants
+        m_shootRange = GameConfig::DRONE_SHOOT_RANGE;         // Expanded range for shooter drone variants
         m_hitChance = 0.65f;
         m_aimDuration = 0.0f;
         m_searchDuration = 0.0f;
@@ -58,11 +65,11 @@ Enemy::Enemy(EnemyType type, QObject *parent)
         m_attackCooldown = GameConfig::SENTINEL_SHOOT_INTERVAL;
         m_attackDamage = GameConfig::SENTINEL_DAMAGE;
         m_detectRange = GameConfig::SENTINEL_RANGE_TILES * GameConfig::BLOCK_SIZE;
-        m_shootRange = m_detectRange;
+        m_shootRange = GameConfig::SENTINEL_ATTACK_RADIUS;
         m_hitChance = GameConfig::SENTINEL_ACCURACY;
         m_canShoot = true;
-        m_aimDuration = 0.8f;           // ~0.8s aim delay before first shot
-        m_searchDuration = 4.0f;        // Search for ~4s at last seen position
+        m_aimDuration = 0.6f;           // Snappy aim delay on first sight
+        m_searchDuration = 6.0f;        // Persistent search at last seen position
         m_scoreValue = 150;             // Sentinel larger score
     }
 
@@ -70,6 +77,8 @@ Enemy::Enemy(EnemyType type, QObject *parent)
 
     connect(m_healthSystem, &HealthSystem::healthChanged, this, &Enemy::healthChanged);
     connect(m_healthSystem, &HealthSystem::died, this, [this]() {
+        m_hasAggro = false;
+        emit engagedChanged(false);
         if (m_type == EnemyType::Drone) {
             m_droneState = DroneState::Dead;
         } else {
@@ -168,6 +177,18 @@ void Enemy::setCanShoot(bool canShoot) {
     }
 }
 
+bool Enemy::isEngaged() const { return m_hasAggro; }
+bool Enemy::hasAggro() const { return m_hasAggro; }
+void Enemy::setEngaged(bool engaged) {
+    if (m_hasAggro != engaged) {
+        m_hasAggro = engaged;
+        emit engagedChanged(m_hasAggro);
+    }
+}
+void Enemy::setAggro(bool aggro) {
+    setEngaged(aggro);
+}
+
 GameWorld* Enemy::world() const { return m_world; }
 
 void Enemy::setWorld(GameWorld *world) {
@@ -180,6 +201,19 @@ void Enemy::setWorld(GameWorld *world) {
 
 void Enemy::update(float deltaTime, const QVector3D &playerPos,
                    Player *player, GameManager *gameManager)
+{
+    QList<TargetInfo> targets;
+    TargetInfo localTarget;
+    localTarget.id = 1;
+    localTarget.position = playerPos;
+    localTarget.isAlive = (!player || !player->isDead());
+    localTarget.localPlayer = player;
+    targets.append(localTarget);
+
+    updateWithTargets(deltaTime, targets, gameManager);
+}
+
+void Enemy::updateWithTargets(float deltaTime, const QList<TargetInfo> &targets, GameManager *gameManager)
 {
     if (!m_isActive || isDead() || deltaTime <= 0.0f) return;
 
@@ -198,6 +232,14 @@ void Enemy::update(float deltaTime, const QVector3D &playerPos,
     // Attack cooldown
     if (m_attackTimer > 0.0f) {
         m_attackTimer -= deltaTime;
+    }
+
+    // Attacker aggro priority timer
+    if (m_aggroPriorityTimer > 0.0f) {
+        m_aggroPriorityTimer -= deltaTime;
+        if (m_aggroPriorityTimer <= 0.0f) {
+            m_preferredTargetId = -1;
+        }
     }
 
     // Anti-clipping / Unstuck recovery: ensure enemies never remain inside crates or walls
@@ -234,17 +276,98 @@ void Enemy::update(float deltaTime, const QVector3D &playerPos,
     // Pathfinding refresh timer
     m_pathfindTimer -= deltaTime;
 
+    // Select best living target across Host and all remote Clients
+    bool anyShouldEngage = false;
+    TargetInfo chosenTarget;
+    chosenTarget.id = -1;
+    chosenTarget.position = m_position;
+    chosenTarget.isAlive = false;
+    chosenTarget.localPlayer = nullptr;
+
+    float bestLosDist = 1e9f;
+    float bestEngageDist = 1e9f;
+    float bestAnyDist = 1e9f;
+    int losIdx = -1;
+    int engageIdx = -1;
+    int anyIdx = -1;
+    int prefLosIdx = -1;
+    int prefAliveIdx = -1;
+    float prefLosDist = 1e9f;
+
+    for (int i = 0; i < targets.size(); ++i) {
+        const TargetInfo &t = targets[i];
+        if (!t.isAlive) continue;
+
+        float dx = t.position.x() - m_position.x();
+        float dz = t.position.z() - m_position.z();
+        float dist = qSqrt(dx * dx + dz * dz);
+
+        bool hasLos = hasLineOfSight(t.position);
+        bool inSameRoom = false;
+        if (m_world && m_world->levelManager()) {
+            inSameRoom = m_world->levelManager()->isInSameRoom(m_position, t.position);
+        }
+        bool within10Blocks = (dist <= 10.0f * GameConfig::BLOCK_SIZE);
+        bool hasOpenRoute = (!hasLos && !inSameRoom && within10Blocks) ? hasOpenRouteTo(t.position) : false;
+        bool canEngage = hasLos || inSameRoom || (within10Blocks && hasOpenRoute);
+
+        if (canEngage) {
+            anyShouldEngage = true;
+        }
+
+        if (t.id == m_preferredTargetId && m_aggroPriorityTimer > 0.0f) {
+            prefAliveIdx = i;
+            if (hasLos) {
+                prefLosIdx = i;
+                prefLosDist = dist;
+            }
+        }
+
+        if (hasLos && dist < bestLosDist) {
+            bestLosDist = dist;
+            losIdx = i;
+        }
+        if (canEngage && dist < bestEngageDist) {
+            bestEngageDist = dist;
+            engageIdx = i;
+        }
+        if (dist < bestAnyDist) {
+            bestAnyDist = dist;
+            anyIdx = i;
+        }
+    }
+
+    int chosenIdx = -1;
+    if (prefLosIdx >= 0 && prefLosDist <= bestLosDist * 1.4f) {
+        chosenIdx = prefLosIdx;
+    } else if (losIdx >= 0) {
+        chosenIdx = losIdx;
+    } else if (prefAliveIdx >= 0 && m_hasAggro) {
+        chosenIdx = prefAliveIdx;
+    } else if (engageIdx >= 0) {
+        chosenIdx = engageIdx;
+    } else if (anyIdx >= 0) {
+        chosenIdx = anyIdx;
+    }
+
+    if (chosenIdx >= 0) {
+        chosenTarget = targets[chosenIdx];
+    }
+
     // Dispatch to type-specific update
     if (m_type == EnemyType::Drone) {
-        updateDrone(deltaTime, playerPos, player);
+        updateDrone(deltaTime, chosenTarget.position, chosenTarget.localPlayer,
+                    chosenTarget.id, chosenTarget.isAlive, anyShouldEngage);
     } else {
-        updateSentinel(deltaTime, playerPos, player);
+        updateSentinel(deltaTime, chosenTarget.position, chosenTarget.localPlayer,
+                       chosenTarget.id, chosenTarget.isAlive, anyShouldEngage);
     }
 }
 
 // ==================== DRONE FSM ====================
 
-void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *player)
+void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *player,
+                        int targetId, bool targetAlive, bool anyShouldEngage)
 {
     EnemyState prevState = state();
 
@@ -252,10 +375,42 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
     float dz = playerPos.z() - m_position.z();
     float dist = qSqrt(dx * dx + dz * dz);
 
-    bool canSee = (dist <= m_detectRange) && hasLineOfSight(playerPos);
+    bool hasLos = targetAlive && hasLineOfSight(playerPos);
 
-    if (dist <= m_attackRange && canSee) {
-        // CLOSE-RANGE ATTACK: Must have direct line of sight to damage player (no wall-hack damage)
+    // 1. Same-room awareness: all enemies in the room immediately engage the player
+    bool inSameRoom = false;
+    if (targetAlive && m_world && m_world->levelManager()) {
+        inSameRoom = m_world->levelManager()->isInSameRoom(m_position, playerPos);
+    }
+
+    // 2. 10-block radius engagement: if player is within 10 blocks (1000 units),
+    // drone can pathfind if there is an open route (no closed doors in between)
+    bool within10Blocks = (targetAlive && dist <= 10.0f * GameConfig::BLOCK_SIZE);
+    bool hasOpenRoute = false;
+    if (within10Blocks) {
+        hasOpenRoute = hasOpenRouteTo(playerPos);
+    }
+
+    bool shouldEngage = anyShouldEngage || hasLos || inSameRoom || (within10Blocks && hasOpenRoute);
+
+    if (shouldEngage && targetAlive) {
+        if (!m_hasAggro) {
+            m_hasAggro = true;
+            emit engagedChanged(true);
+        }
+        if (m_droneState == DroneState::Idle) {
+            m_droneState = DroneState::Chase;
+            m_pathfindTimer = 0.0f;
+        }
+    }
+
+    if (!targetAlive) {
+        m_hasAggro = false;
+        emit engagedChanged(false);
+    }
+
+    if (targetAlive && dist <= m_attackRange && hasLos) {
+        // CLOSE-RANGE ATTACK: Direct line of sight to damage player
         m_droneState = DroneState::Attack;
         faceTarget(playerPos);
 
@@ -265,15 +420,17 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
                 player->takeDamage(m_attackDamage);
                 emit attackedPlayer(m_attackDamage);
                 qDebug() << "[Drone] Close-range contact damage:" << m_attackDamage;
+            } else if (targetId > 0 && !player) {
+                qDebug() << "[MP-HOST] Drone melee locked onto remote P" << targetId << "-> sending player_damaged:" << m_attackDamage;
+                emit attackedRemotePlayer(targetId, m_attackDamage, m_position.x(), m_position.z());
             }
         }
-    } else if (dist <= m_detectRange && canSee) {
-        // Line-of-sight confirmed: engage player
-        if (m_canShoot && dist <= m_shootRange) {
+    } else if (m_hasAggro && targetAlive) {
+        // PERSISTENT ENGAGEMENT: Once aggroed, continue pursuing/firing until destroyed or all players down
+        if (m_canShoot && dist <= m_shootRange && hasLos) {
             faceTarget(playerPos);
             m_droneState = DroneState::Chase;
 
-            // Advance along BFS path towards player while maintaining firing position
             if (m_pathfindTimer <= 0.0f) {
                 m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
                 computeBFSPath(playerPos);
@@ -282,7 +439,6 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
                 moveAlongPath(deltaTime, m_moveSpeed * 0.75f);
             }
 
-            // Shoot plasma bolts on cooldown (strictly with clear LOS)
             if (m_attackTimer <= 0.0f) {
                 m_attackTimer = m_attackCooldown;
 
@@ -293,17 +449,21 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
                 m_muzzleFlashTimer = 0.12f;
                 emit isShootingChanged(true);
 
-                if (didHit && player && !player->isDead()) {
-                    player->takeDamage(m_attackDamage);
-                    emit attackedPlayer(m_attackDamage);
+                if (didHit) {
+                    if (player && !player->isDead()) {
+                        player->takeDamage(m_attackDamage);
+                        emit attackedPlayer(m_attackDamage);
+                    } else if (targetId > 0 && !player) {
+                        qDebug() << "[MP-HOST] Drone shot locked onto remote P" << targetId << "-> sending player_damaged:" << m_attackDamage;
+                        emit attackedRemotePlayer(targetId, m_attackDamage, m_position.x(), m_position.z());
+                    }
                 }
 
-                // Fire from elevated drone weapon position (Y: ~85)
                 emit shotFired(m_position + QVector3D(0, 85, 0), playerPos, didHit);
-                qDebug() << "[Shooter Drone] Plasma bolt fired!" << (didHit ? "HIT" : "MISS");
+                qDebug() << "[Shooter Drone] Plasma bolt fired at P" << targetId << (didHit ? "HIT" : "MISS");
             }
         } else {
-            // Melee drone or shooter repositioning: CHASE with clear LOS
+            // Melee drone or pursuing along BFS path to regain line of sight
             m_droneState = DroneState::Chase;
 
             if (m_pathfindTimer <= 0.0f) {
@@ -315,7 +475,7 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
             faceTarget(playerPos);
         }
     } else {
-        // IDLE: player too far or blocked by walls/doors (no wall-hack detection)
+        // IDLE: no living player aggroed
         m_droneState = DroneState::Idle;
     }
 
@@ -326,7 +486,8 @@ void Enemy::updateDrone(float deltaTime, const QVector3D &playerPos, Player *pla
 
 // ==================== SENTINEL FSM ====================
 
-void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *player)
+void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *player,
+                           int targetId, bool targetAlive, bool anyShouldEngage)
 {
     EnemyState prevState = state();
 
@@ -334,22 +495,59 @@ void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *
     float dz = playerPos.z() - m_position.z();
     float dist = qSqrt(dx * dx + dz * dz);
 
-    // Check leash bounds (e.g. Sector K3 Sentinel testing grounds)
+    bool hasLos = targetAlive && hasLineOfSight(playerPos);
+
+    // 1. Same-room awareness: all enemies in the room immediately engage the player
+    bool inSameRoom = false;
+    if (targetAlive && m_world && m_world->levelManager()) {
+        inSameRoom = m_world->levelManager()->isInSameRoom(m_position, playerPos);
+    }
+
+    // 2. 10-block radius engagement: if player is within 10 blocks (1000 units),
+    // sentinel can pathfind if there is an open route (no closed doors in between)
+    bool within10Blocks = (targetAlive && dist <= 10.0f * GameConfig::BLOCK_SIZE);
+    bool hasOpenRoute = false;
+    if (within10Blocks) {
+        hasOpenRoute = hasOpenRouteTo(playerPos);
+    }
+
+    // Unalerted sentinels can see player if in Line of Sight (or within leash patrol)
     bool withinLeash = true;
     if (m_isLeashed && !m_leashBounds.isNull()) {
         withinLeash = m_leashBounds.contains(playerPos.x(), playerPos.z())
                    && m_leashBounds.contains(m_position.x(), m_position.z());
     }
 
-    bool canSee = withinLeash && (dist <= m_detectRange) && hasLineOfSight(playerPos);
+    // Persistent aggro: once engaged, leash bounds NEVER inhibit line of sight or combat engagement!
+    bool canSee = m_hasAggro ? hasLos : (hasLos && (withinLeash || dist <= 1000.0f));
+    bool shouldEngage = anyShouldEngage || hasLos || inSameRoom || (within10Blocks && hasOpenRoute);
+
+    if (shouldEngage && targetAlive) {
+        if (!m_hasAggro) {
+            m_hasAggro = true;
+            emit engagedChanged(true);
+        }
+    }
+
+    // Cancel aggro if all players dead
+    if (!targetAlive) {
+        m_hasAggro = false;
+        emit engagedChanged(false);
+    }
 
     switch (m_sentinelState) {
     case SentinelState::Guard:
-        if (canSee) {
-            m_sentinelState = SentinelState::Detect;
+        if (targetAlive && (m_hasAggro || shouldEngage)) {
             m_lastSeenPlayerPos = playerPos;
-            m_aimTimer = m_aimDuration;
-            qDebug() << "[Sentinel] Player detected at distance:" << dist;
+            m_pathfindTimer = 0.0f;
+            if (hasLos) {
+                m_sentinelState = SentinelState::Detect;
+                m_aimTimer = 0.35f;
+            } else {
+                m_sentinelState = SentinelState::Search;
+                m_searchTimer = m_searchDuration;
+            }
+            qDebug() << "[Sentinel] Guard alerted! Target P" << targetId << "Dist:" << dist << "LoS:" << hasLos;
         } else if (!m_patrolWaypoints.isEmpty()) {
             // Active tactical patrol along sector waypoints
             QVector3D targetWp = m_patrolWaypoints[m_currentPatrolIndex];
@@ -371,70 +569,73 @@ void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *
 
     case SentinelState::Detect:
         faceTarget(playerPos);
-        if (!canSee) {
-            // Lost sight, go search last known position
+        if (!hasLos && !m_hasAggro) {
+            m_sentinelState = SentinelState::Guard;
+        } else if (!hasLos && m_hasAggro) {
             m_sentinelState = SentinelState::Search;
             m_searchTimer = m_searchDuration;
             m_pathfindTimer = 0.0f;
         } else {
             m_lastSeenPlayerPos = playerPos;
-            m_aimTimer = m_aimDuration;
+            m_aimTimer = 0.35f;
             m_sentinelState = SentinelState::Aim;
         }
         break;
 
     case SentinelState::Aim:
         faceTarget(playerPos);
-        if (!canSee) {
+        if (!hasLos && !m_hasAggro) {
+            m_sentinelState = SentinelState::Guard;
+        } else if (!hasLos && m_hasAggro) {
             m_sentinelState = SentinelState::Search;
             m_searchTimer = m_searchDuration;
             m_pathfindTimer = 0.0f;
         } else {
             m_lastSeenPlayerPos = playerPos;
 
-            // March steadily toward player if beyond optimal firing distance
-            if (dist > 350.0f) {
-                QVector3D moveDir(dx / dist, 0.0f, dz / dist);
-                QVector3D nextPos = m_position + moveDir * (m_moveSpeed * 0.5f * deltaTime);
-                if (m_world) {
-                    m_position = m_world->resolveCollision(m_position, nextPos, 35.0f);
-                } else {
-                    m_position = nextPos;
+            // Advance steadily along BFS path while acquiring lock
+            if (dist > 280.0f) {
+                if (m_pathfindTimer <= 0.0f) {
+                    m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
+                    computeBFSPath(playerPos);
                 }
-                emit positionChanged(m_position);
+                moveAlongPath(deltaTime, m_moveSpeed * 0.65f);
             }
 
             m_aimTimer -= deltaTime;
             if (m_aimTimer <= 0.0f) {
                 m_sentinelState = SentinelState::Shoot;
-                m_attackTimer = 0.0f; // Fire immediately after aim
+                m_attackTimer = 0.0f; // Fire immediately once aimed
             }
         }
         break;
 
     case SentinelState::Shoot:
-        faceTarget(playerPos);
-        if (!canSee) {
-            m_sentinelState = SentinelState::Search;
-            m_searchTimer = m_searchDuration;
-            m_pathfindTimer = 0.0f;
-        } else {
+        if (m_hasAggro && targetAlive) {
+            if (!hasLos) {
+                // Target broke line of sight: hunt down along BFS path in Search mode
+                m_sentinelState = SentinelState::Search;
+                m_searchTimer = m_searchDuration;
+                m_pathfindTimer = 0.0f;
+                computeBFSPath(playerPos);
+                moveAlongPath(deltaTime, m_moveSpeed);
+                break;
+            }
+
+            faceTarget(playerPos);
             m_lastSeenPlayerPos = playerPos;
 
-            // Tactical Terminator combat advance: close gap or hold ground
-            if (dist > 320.0f) {
-                QVector3D moveDir(dx / dist, 0.0f, dz / dist);
-                QVector3D nextPos = m_position + moveDir * (m_moveSpeed * 0.45f * deltaTime);
-                if (m_world) {
-                    m_position = m_world->resolveCollision(m_position, nextPos, 35.0f);
-                } else {
-                    m_position = nextPos;
+            // Tactical combat maneuvering along BFS path:
+            if (dist > 280.0f) {
+                if (m_pathfindTimer <= 0.0f) {
+                    m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
+                    computeBFSPath(playerPos);
                 }
-                emit positionChanged(m_position);
-            } else if (dist < 180.0f) {
+                moveAlongPath(deltaTime, m_moveSpeed * 0.75f);
+            } else if (dist < 160.0f) {
                 // Back up slightly if player gets point-blank
                 QVector3D backDir(-dx / dist, 0.0f, -dz / dist);
-                QVector3D nextPos = m_position + backDir * (m_moveSpeed * 0.35f * deltaTime);
+                QVector3D nextPos = m_position + backDir * (m_moveSpeed * 0.4f * deltaTime);
                 if (m_world) {
                     m_position = m_world->resolveCollision(m_position, nextPos, 35.0f);
                 } else {
@@ -443,55 +644,99 @@ void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *
                 emit positionChanged(m_position);
             }
 
-            if (m_attackTimer <= 0.0f) {
+            // Fire plasma blasters
+            if (m_attackTimer <= 0.0f && dist <= m_shootRange) {
                 m_attackTimer = m_attackCooldown;
 
-                // Roll accuracy
                 double roll = QRandomGenerator::global()->generateDouble();
                 bool didHit = (roll <= m_hitChance);
 
                 m_isShooting = true;
-                m_muzzleFlashTimer = 0.12f;
+                m_muzzleFlashTimer = 0.14f;
                 emit isShootingChanged(true);
 
-                if (didHit && player && !player->isDead()) {
-                    player->takeDamage(m_attackDamage);
-                    emit attackedPlayer(m_attackDamage);
+                if (didHit) {
+                    if (player && !player->isDead()) {
+                        player->takeDamage(m_attackDamage);
+                        emit attackedPlayer(m_attackDamage);
+                    } else if (targetId > 0 && !player) {
+                        qDebug() << "[MP-HOST] Drone shot locked onto remote P" << targetId << "-> sending player_damaged:" << m_attackDamage;
+                        emit attackedRemotePlayer(targetId, m_attackDamage, m_position.x(), m_position.z());
+                    }
                 }
 
                 emit shotFired(m_position + QVector3D(0, 110, 0), playerPos, didHit);
-                qDebug() << "[Sentinel] Shot fired!" << (didHit ? "HIT" : "MISS");
+                qDebug() << "[Sentinel] Heavy blaster fired at P" << targetId << (didHit ? "HIT" : "MISS") << "Dist:" << dist;
             }
+        } else {
+            m_sentinelState = SentinelState::Guard;
         }
         break;
 
     case SentinelState::Search:
-        // Move to last seen position via BFS
-        if (m_pathfindTimer <= 0.0f) {
-            m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
-            computeBFSPath(m_lastSeenPlayerPos);
-        }
-        moveAlongPath(deltaTime, m_moveSpeed * 0.6f);
+        if (m_hasAggro && targetAlive) {
+            // Check if player is visible in line of sight while pathfinding
+            if (hasLos && dist <= m_shootRange) {
+                // Re-acquired target! Transition to Shoot and engage with blasters immediately
+                m_sentinelState = SentinelState::Shoot;
+                m_lastSeenPlayerPos = playerPos;
+                faceTarget(playerPos);
 
-        // Check if player reappears within leash bounds
-        if (canSee) {
-            m_lastSeenPlayerPos = playerPos;
-            m_aimTimer = m_aimDuration * 0.4f; // Faster lock on re-sight
-            m_sentinelState = SentinelState::Aim;
-            break;
-        }
+                if (dist > 280.0f) {
+                    moveAlongPath(deltaTime, m_moveSpeed * 0.75f);
+                }
 
-        m_searchTimer -= deltaTime;
-        if (m_searchTimer <= 0.0f) {
-            m_sentinelState = SentinelState::Guard;
-            m_currentPathIndex = 0;
-            // Return towards patrol route or spawn anchor
-            if (!m_patrolWaypoints.isEmpty()) {
-                computeBFSPath(m_patrolWaypoints[m_currentPatrolIndex]);
-            } else {
-                computeBFSPath(m_spawnPosition);
+                if (m_attackTimer <= 0.0f) {
+                    m_attackTimer = m_attackCooldown;
+                    double roll = QRandomGenerator::global()->generateDouble();
+                    bool didHit = (roll <= m_hitChance);
+
+                    m_isShooting = true;
+                    m_muzzleFlashTimer = 0.14f;
+                    emit isShootingChanged(true);
+
+                    if (didHit) {
+                        if (player && !player->isDead()) {
+                            player->takeDamage(m_attackDamage);
+                            emit attackedPlayer(m_attackDamage);
+                        } else if (targetId > 0 && !player) {
+                            qDebug() << "[MP-HOST] Sentinel Search locked onto remote P" << targetId << "-> sending player_damaged:" << m_attackDamage;
+                            emit attackedRemotePlayer(targetId, m_attackDamage, m_position.x(), m_position.z());
+                        }
+                    }
+
+                    emit shotFired(m_position + QVector3D(0, 110, 0), playerPos, didHit);
+                    qDebug() << "[Sentinel] Heavy blaster fired while pursuing P" << targetId << (didHit ? "HIT" : "MISS");
+                }
+                break;
             }
-            qDebug() << "[Sentinel] Search complete, returning to GUARD/PATROL.";
+
+            // Line of sight not yet established: pathfind aggressively toward player position
+            if (m_pathfindTimer <= 0.0f) {
+                m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
+                computeBFSPath(playerPos);
+            }
+            moveAlongPath(deltaTime, m_moveSpeed);
+            faceTarget(playerPos);
+        } else {
+            // Unaggroed or target dead: investigate last seen position or return to guard
+            if (m_pathfindTimer <= 0.0f) {
+                m_pathfindTimer = GameConfig::ENEMY_PATHFIND_REFRESH;
+                computeBFSPath(m_lastSeenPlayerPos);
+            }
+            moveAlongPath(deltaTime, m_moveSpeed * 0.6f);
+
+            m_searchTimer -= deltaTime;
+            if (m_searchTimer <= 0.0f) {
+                m_sentinelState = SentinelState::Guard;
+                m_currentPathIndex = 0;
+                if (!m_patrolWaypoints.isEmpty()) {
+                    computeBFSPath(m_patrolWaypoints[m_currentPatrolIndex]);
+                } else {
+                    computeBFSPath(m_spawnPosition);
+                }
+                qDebug() << "[Sentinel] Search complete, returning to GUARD/PATROL.";
+            }
         }
         break;
 
@@ -502,6 +747,53 @@ void Enemy::updateSentinel(float deltaTime, const QVector3D &playerPos, Player *
     if (state() != prevState) {
         emit stateChanged(state());
     }
+}
+
+void Enemy::engageTarget(const QVector3D &targetPos)
+{
+    if (!m_hasAggro) {
+        m_hasAggro = true;
+        emit engagedChanged(true);
+    }
+    m_lastSeenPlayerPos = targetPos;
+    faceTarget(targetPos);
+
+    if (m_type == EnemyType::Drone) {
+        m_droneState = DroneState::Chase;
+    } else {
+        bool hasLos = hasLineOfSight(targetPos);
+        if (hasLos) {
+            m_sentinelState = SentinelState::Shoot;
+        } else {
+            m_sentinelState = SentinelState::Search;
+            m_searchTimer = m_searchDuration;
+        }
+    }
+    m_pathfindTimer = 0.0f;
+    computeBFSPath(targetPos);
+}
+
+void Enemy::engageTargetFrom(int attackerId, const QVector3D &targetPos)
+{
+    if (attackerId > 0) {
+        m_preferredTargetId = attackerId;
+        m_aggroPriorityTimer = 5.0f;
+    }
+    engageTarget(targetPos);
+}
+
+bool Enemy::hasOpenRouteTo(const QVector3D &targetPos)
+{
+    if (!m_world || !m_world->levelManager()) return false;
+
+    // Direct line of sight ray (collides with walls and closed doors)
+    if (hasLineOfSight(targetPos)) {
+        return true;
+    }
+
+    // Try finding an unobstructed path via BFS (which treats closed doors as solid)
+    computeBFSPath(targetPos);
+    return !m_bfsPath.isEmpty();
 }
 
 // ==================== BFS PATHFINDING ====================
@@ -824,6 +1116,19 @@ void Enemy::takeDamage(int amount, bool isHeadshot)
 {
     if (!m_isActive || isDead() || amount <= 0) return;
 
+    if (!m_hasAggro) {
+        m_hasAggro = true;
+        emit engagedChanged(true);
+    }
+
+    if (m_type == EnemyType::Sentinel && m_sentinelState == SentinelState::Guard) {
+        m_sentinelState = SentinelState::Search;
+        m_pathfindTimer = 0.0f;
+    } else if (m_type == EnemyType::Drone && m_droneState == DroneState::Idle) {
+        m_droneState = DroneState::Chase;
+        m_pathfindTimer = 0.0f;
+    }
+
     qDebug() << "[Enemy]" << (m_type == EnemyType::Drone ? "Drone" : "Sentinel")
              << "took" << amount << (isHeadshot ? "HEADSHOT" : "BODY") << "damage!";
     m_healthSystem->takeDamage(amount);
@@ -838,6 +1143,8 @@ void Enemy::reset()
     m_healthSystem->reset();
     m_droneState = DroneState::Idle;
     m_sentinelState = SentinelState::Guard;
+    m_hasAggro = false;
+    emit engagedChanged(false);
     m_attackTimer = 0.0f;
     m_pathfindTimer = 0.0f;
     m_aimTimer = 0.0f;
@@ -846,6 +1153,11 @@ void Enemy::reset()
     m_muzzleFlashTimer = 0.0f;
     m_bfsPath.clear();
     m_currentPathIndex = 0;
+    m_preferredTargetId = -1;
+    m_aggroPriorityTimer = 0.0f;
+    m_remoteTargetPos = QVector3D(0.0f, 0.0f, 0.0f);
+    m_remoteTargetRotY = 0.0f;
+    m_hasRemoteTarget = false;
     m_currentPatrolIndex = 0;
     m_patrolWaypoints.clear();
     m_isLeashed = false;
@@ -865,6 +1177,7 @@ void Enemy::respawn(const QVector3D &spawnPos)
     reset();
     m_position = spawnPos;
     m_spawnPosition = spawnPos;
+    m_remoteTargetPos = spawnPos;
     m_isActive = true;
 
     emit positionChanged(m_position);
@@ -879,23 +1192,124 @@ void Enemy::respawn(const QVector3D &spawnPos)
 
 void Enemy::syncRemoteState(const QVector3D &pos, float rotY, int hp, bool dead)
 {
+    bool wasActive = m_isActive;
     if (!m_isActive) {
         m_isActive = true;
+        m_position = pos;
+        m_remoteTargetPos = pos;
+        m_rotationY = rotY;
+        m_remoteTargetRotY = rotY;
+        m_hasRemoteTarget = true;
         emit activeChanged(true);
+        emit positionChanged(m_position);
+        emit rotationChanged(m_rotationY);
         emit visibleChanged();
+    } else {
+        float dist = (pos - m_position).length();
+        if (dist > 250.0f) {
+            m_position = pos;
+            m_rotationY = rotY;
+            emit positionChanged(m_position);
+            emit rotationChanged(m_rotationY);
+        }
+        m_remoteTargetPos = pos;
+        m_remoteTargetRotY = rotY;
+        m_hasRemoteTarget = true;
     }
-
-    m_position = pos;
-    emit positionChanged(m_position);
-
-    m_rotationY = rotY;
-    emit rotationChanged(m_rotationY);
 
     if (m_healthSystem) {
         bool wasDead = m_healthSystem->isDead();
-        m_healthSystem->setHealth(dead ? 0 : hp);
-        if (dead && !wasDead) {
-            emit died();
+        if (wasDead && !dead && hp > 0) {
+            // Host recycled/respawned this enemy slot
+            if (m_type == EnemyType::Drone) m_droneState = DroneState::Idle;
+            else m_sentinelState = SentinelState::Guard;
+            m_healthSystem->setHealth(hp);
+            emit visibleChanged();
+            emit stateChanged(state());
+        } else {
+            m_healthSystem->setHealth(dead ? 0 : hp);
+            if (dead && !wasDead) {
+                emit visibleChanged();
+            }
         }
+    }
+    Q_UNUSED(wasActive);
+}
+
+void Enemy::syncRemoteExtended(const QVector3D &pos, float rotY, int hp, bool dead,
+                               int stateVal, bool canShoot, bool isShooting)
+{
+    syncRemoteState(pos, rotY, hp, dead);
+    setCanShoot(canShoot);
+
+    if (isShooting && !m_isShooting) {
+        triggerRemoteMuzzleFlash();
+    }
+
+    if (stateVal >= 0 && !dead) {
+        EnemyState prev = state();
+        EnemyState targetState = static_cast<EnemyState>(stateVal);
+        if (m_type == EnemyType::Drone) {
+            if (targetState == EnemyState::Idle) m_droneState = DroneState::Idle;
+            else if (targetState == EnemyState::Chase) m_droneState = DroneState::Chase;
+            else if (targetState == EnemyState::Attack) m_droneState = DroneState::Attack;
+        } else {
+            if (targetState == EnemyState::Guard) m_sentinelState = SentinelState::Guard;
+            else if (targetState == EnemyState::Detect) m_sentinelState = SentinelState::Detect;
+            else if (targetState == EnemyState::Aim) m_sentinelState = SentinelState::Aim;
+            else if (targetState == EnemyState::Shoot) m_sentinelState = SentinelState::Shoot;
+            else if (targetState == EnemyState::Search) m_sentinelState = SentinelState::Search;
+        }
+        if (state() != prev) {
+            emit stateChanged(state());
+        }
+    }
+}
+
+void Enemy::triggerRemoteMuzzleFlash()
+{
+    m_isShooting = true;
+    m_muzzleFlashTimer = 0.14f;
+    emit isShootingChanged(true);
+}
+
+void Enemy::deactivateRemote()
+{
+    if (m_isActive) {
+        m_isActive = false;
+        m_hasRemoteTarget = false;
+        emit activeChanged(false);
+        emit visibleChanged();
+    }
+}
+
+void Enemy::interpolateRemote(float deltaTime)
+{
+    if (!m_isActive || deltaTime <= 0.0f) return;
+
+    if (m_muzzleFlashTimer > 0.0f) {
+        m_muzzleFlashTimer -= deltaTime;
+        if (m_muzzleFlashTimer <= 0.0f) {
+            m_isShooting = false;
+            emit isShootingChanged(false);
+        }
+    }
+
+    if (!m_hasRemoteTarget || isDead()) return;
+
+    float alpha = qBound(0.0f, deltaTime * 18.0f, 1.0f);
+    QVector3D diff = m_remoteTargetPos - m_position;
+    if (diff.lengthSquared() > 0.25f) {
+        m_position += diff * alpha;
+        emit positionChanged(m_position);
+    }
+
+    // Shortest-angle yaw interpolation
+    float angleDiff = m_remoteTargetRotY - m_rotationY;
+    while (angleDiff > 180.0f) angleDiff -= 360.0f;
+    while (angleDiff < -180.0f) angleDiff += 360.0f;
+    if (qAbs(angleDiff) > 0.2f) {
+        m_rotationY += angleDiff * alpha;
+        emit rotationChanged(m_rotationY);
     }
 }

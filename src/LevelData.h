@@ -93,6 +93,8 @@ public:
     static QList<QVector3D> getLevel2DroneSpawns();
     static QList<PickupItemDef> getLevel2Pickups();
     static QVector3D getLevel2HeavyWeaponSpawn();
+    static QVector3D getLevel2ShotgunSpawn();
+    static QList<QVector3D> getLevel2ShotgunAmmoSpawns();
 
     // Level 3 entity spawns & pickups
     static QList<QVector3D> getLevel3VentPositions();

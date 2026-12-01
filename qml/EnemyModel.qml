@@ -124,7 +124,7 @@ Node {
 
     // Terminator Bipedal Mech Walk & Stance Animations
     property real sentinelWalkPhase: 0.0
-    readonly property bool isSentinelWalking: !root.isDrone && root.enemyObj && (root.enemyObj.stateString === "CHASE" || root.enemyObj.stateString === "SEARCH" || root.enemyObj.stateString === "GUARD" || root.enemyObj.stateString === "AIM")
+    readonly property bool isSentinelWalking: !root.isDrone && root.enemyObj && (root.enemyObj.stateString === "CHASE" || root.enemyObj.stateString === "SEARCH" || root.enemyObj.stateString === "GUARD" || root.enemyObj.stateString === "AIM" || root.enemyObj.stateString === "SHOOT")
 
     NumberAnimation on sentinelWalkPhase {
         from: 0

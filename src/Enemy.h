@@ -64,6 +64,8 @@ public:
     Q_PROPERTY(bool isShooting READ isShooting NOTIFY isShootingChanged)
     Q_PROPERTY(bool canShoot READ canShoot WRITE setCanShoot NOTIFY canShootChanged)
     Q_PROPERTY(bool isVisible READ isVisible NOTIFY visibleChanged)
+    Q_PROPERTY(bool isEngaged READ isEngaged WRITE setEngaged NOTIFY engagedChanged)
+    Q_PROPERTY(bool hasAggro READ hasAggro WRITE setAggro NOTIFY engagedChanged)
     Q_PROPERTY(int scoreValue READ scoreValue CONSTANT)
 
     explicit Enemy(EnemyType type = EnemyType::Drone, QObject *parent = nullptr);
@@ -92,24 +94,40 @@ public:
     bool isShooting() const;
     bool canShoot() const;
     void setCanShoot(bool canShoot);
+    bool isEngaged() const;
+    void setEngaged(bool engaged);
+    bool hasAggro() const;
+    void setAggro(bool aggro);
     int scoreValue() const;
 
     // World reference
     GameWorld *world() const;
     void setWorld(GameWorld *world);
 
+    struct TargetInfo {
+        int id = 1;
+        QVector3D position;
+        bool isAlive = true;
+        Player *localPlayer = nullptr;
+    };
+
     // AI frame update
     void update(float deltaTime, const QVector3D &playerPos,
                 Player *player, GameManager *gameManager);
+    void updateWithTargets(float deltaTime, const QList<TargetInfo> &targets,
+                           GameManager *gameManager);
 
     // Hit detection (for player shooting this enemy)
     bool checkRaycastHit(const QVector3D &rayOrigin, const QVector3D &rayDir,
                          bool &outIsHeadshot, float &outDistance) const;
 
-    // Combat
+    // Combat & Awareness
     void takeDamage(int amount, bool isHeadshot = false);
     void reset();
     void respawn(const QVector3D &spawnPos);
+    Q_INVOKABLE void engageTarget(const QVector3D &targetPos);
+    Q_INVOKABLE void engageTargetFrom(int attackerId, const QVector3D &targetPos);
+    Q_INVOKABLE bool hasOpenRouteTo(const QVector3D &targetPos);
 
     // Patrol & Leashing (Key 3 Sentinel automatons)
     void setPatrolWaypoints(const QList<QVector3D> &waypoints) { m_patrolWaypoints = waypoints; m_currentPatrolIndex = 0; }
@@ -117,6 +135,11 @@ public:
     QVector3D spawnPosition() const { return m_spawnPosition; }
 
     Q_INVOKABLE void syncRemoteState(const QVector3D &pos, float rotY, int hp, bool isDead);
+    Q_INVOKABLE void syncRemoteExtended(const QVector3D &pos, float rotY, int hp, bool isDead,
+                                          int stateVal, bool canShoot, bool isShooting);
+    Q_INVOKABLE void triggerRemoteMuzzleFlash();
+    Q_INVOKABLE void deactivateRemote();
+    void interpolateRemote(float deltaTime);
 
 signals:
     void positionChanged(const QVector3D &newPos);
@@ -124,18 +147,22 @@ signals:
     void healthChanged(int newHealth);
     void stateChanged(EnemyState newState);
     void attackedPlayer(int damage);
+    void attackedRemotePlayer(int targetPlayerId, int damage, float sourceX, float sourceZ);
     void damaged(int amount, bool isHeadshot);
     void shotFired(const QVector3D &from, const QVector3D &targetPos, bool didHit);
     void isShootingChanged(bool shooting);
     void canShootChanged(bool canShoot);
     void activeChanged(bool active);
     void visibleChanged();
+    void engagedChanged(bool engaged);
     void died();
 
 private:
     // State machine updates
-    void updateDrone(float deltaTime, const QVector3D &playerPos, Player *player);
-    void updateSentinel(float deltaTime, const QVector3D &playerPos, Player *player);
+    void updateDrone(float deltaTime, const QVector3D &playerPos, Player *player,
+                     int targetId = 1, bool targetAlive = true, bool anyShouldEngage = false);
+    void updateSentinel(float deltaTime, const QVector3D &playerPos, Player *player,
+                        int targetId = 1, bool targetAlive = true, bool anyShouldEngage = false);
 
     // BFS pathfinding on tile grid
     void computeBFSPath(const QVector3D &targetPos);
@@ -160,6 +187,7 @@ private:
     HealthSystem *m_healthSystem;
     GameWorld *m_world;
     bool m_isActive;
+    bool m_hasAggro;
 
     QVector3D m_position;
     float m_rotationY;
@@ -192,6 +220,13 @@ private:
     // BFS path
     QList<QPair<int,int>> m_bfsPath;  // List of (row, col) tiles
     int m_currentPathIndex;
+
+    // Multi-player target priority & remote interpolation
+    int m_preferredTargetId;
+    float m_aggroPriorityTimer;
+    QVector3D m_remoteTargetPos;
+    float m_remoteTargetRotY;
+    bool m_hasRemoteTarget;
 
     // Constants for this specific enemy (set based on type)
     int m_maxHp;

@@ -748,6 +748,7 @@ void PuzzleManager::setSecuritySolved(bool solved)
         emit puzzleStateChanged();
         if (solved) {
             emit puzzleCompleted(PuzzleSecurity, QStringLiteral("ADMIN RECORDS VAULT OVERRIDE"));
+            emit barrierOpened(3);
             emit puzzleFeedback(QStringLiteral("SECURITY VAULT GATE DISENGAGED — ACCESS KEY D UNLOCKED"), QStringLiteral("#2ecc71"));
         }
     }

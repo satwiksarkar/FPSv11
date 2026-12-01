@@ -573,28 +573,56 @@ void NetworkManager::processDatagram(const QByteArray &data, const QHostAddress 
         return;
     }
 
-    // 10. Door State
-    if (type == QStringLiteral("door")) {
+    // 10. Door State / Door Toggle
+    if (type == QStringLiteral("door") || type == QStringLiteral("door_toggle")) {
         int doorId = json[QStringLiteral("doorId")].toInt();
-        bool open = json[QStringLiteral("open")].toBool();
+        bool open = (type == QStringLiteral("door_toggle"))
+                  ? json[QStringLiteral("isOpen")].toBool()
+                  : json[QStringLiteral("open")].toBool();
+        int senderId = json[QStringLiteral("senderId")].toInt(0);
+        if (senderId == m_localPlayerId) return;
+
         emit remoteDoorTriggered(doorId, open);
 
         if (m_isHost) {
-            sendToAllClients(json);
+            for (const auto &p : m_players) {
+                if (p.id != 1 && p.id != senderId) {
+                    sendJsonTo(json, p.address, p.port);
+                }
+            }
         }
         return;
     }
 
-    // 11. Enemy Damaged
+    // 10b. Pickup Taken
+    if (type == QStringLiteral("pickup_taken")) {
+        int senderId = json[QStringLiteral("senderId")].toInt(0);
+        if (senderId == m_localPlayerId) return;
+
+        QString category = json[QStringLiteral("category")].toString();
+        int pickupId = json[QStringLiteral("pickupId")].toInt();
+        emit remotePickupTaken(category, pickupId);
+
+        if (m_isHost) {
+            for (const auto &p : m_players) {
+                if (p.id != 1 && p.id != senderId) {
+                    sendJsonTo(json, p.address, p.port);
+                }
+            }
+        }
+        return;
+    }
+
+    // 11. Enemy Damaged (Client-to-Host hit reporting)
     if (type == QStringLiteral("enemy_hit")) {
         int enemyIndex = json.contains(QStringLiteral("id")) ? json[QStringLiteral("id")].toInt()
                                                              : json[QStringLiteral("enemyIndex")].toInt();
         float damage = static_cast<float>(json[QStringLiteral("damage")].toDouble());
-        emit remoteEnemyDamaged(enemyIndex, damage);
+        bool isHeadshot = json[QStringLiteral("isHeadshot")].toBool(false);
+        int attackerId = json[QStringLiteral("attackerId")].toInt(0);
 
-        if (m_isHost) {
-            sendToAllClients(json);
-        }
+        emit remoteEnemyDamaged(enemyIndex, damage);
+        emit remoteEnemyHitReceived(enemyIndex, static_cast<int>(damage), isHeadshot, attackerId);
         return;
     }
 
@@ -637,14 +665,22 @@ void NetworkManager::processDatagram(const QByteArray &data, const QHostAddress 
     }
 
     // 15. World Event (Immediate relay: doors, keys, pickups, puzzle targets)
-    if (type == QStringLiteral("world_event")) {
-        QString category = json[QStringLiteral("category")].toString();
-        int entityId = json[QStringLiteral("entityId")].toInt();
-        int state = json[QStringLiteral("state")].toInt();
+    if (type == QStringLiteral("world_event") || type == QStringLiteral("puzzle_solved")) {
+        int senderId = json[QStringLiteral("senderId")].toInt(0);
+        if (senderId != 0 && senderId == m_localPlayerId) return;
+
+        QString category = (type == QStringLiteral("puzzle_solved"))
+                         ? QStringLiteral("vault")
+                         : json[QStringLiteral("category")].toString();
+        int entityId = (type == QStringLiteral("puzzle_solved"))
+                     ? json[QStringLiteral("puzzleId")].toInt()
+                     : json[QStringLiteral("entityId")].toInt();
+        int state = (type == QStringLiteral("puzzle_solved"))
+                  ? 1
+                  : json[QStringLiteral("state")].toInt();
         emit remoteWorldEventReceived(category, entityId, state);
 
         if (m_isHost) {
-            int senderId = json[QStringLiteral("senderId")].toInt();
             for (const auto &p : m_players) {
                 if (p.id != 1 && p.id != senderId) {
                     sendJsonTo(json, p.address, p.port);
@@ -656,9 +692,8 @@ void NetworkManager::processDatagram(const QByteArray &data, const QHostAddress 
 
     // 16. Unified World Snapshot (5 Hz Reconciliation from Host)
     if (type == QStringLiteral("world_snapshot")) {
-        if (!m_isHost) {
-            emit remoteWorldSnapshotReceived(json);
-        }
+        if (m_isHost) return;
+        emit remoteWorldSnapshotReceived(json);
         return;
     }
 
@@ -709,6 +744,40 @@ void NetworkManager::processDatagram(const QByteArray &data, const QHostAddress 
         emit remoteElevatorStatus(inCount, needed);
         if (m_isHost) {
             sendToAllClients(json);
+        }
+        return;
+    }
+
+    // 22. Enemy Shoot Visuals (Host -> Clients)
+    if (type == QStringLiteral("enemy_shoot")) {
+        if (!m_isHost) {
+            int enemyId = json[QStringLiteral("id")].toInt();
+            QVector3D from(
+                static_cast<float>(json[QStringLiteral("fx")].toDouble()),
+                static_cast<float>(json[QStringLiteral("fy")].toDouble()),
+                static_cast<float>(json[QStringLiteral("fz")].toDouble())
+            );
+            QVector3D targetPos(
+                static_cast<float>(json[QStringLiteral("tx")].toDouble()),
+                static_cast<float>(json[QStringLiteral("ty")].toDouble()),
+                static_cast<float>(json[QStringLiteral("tz")].toDouble())
+            );
+            bool didHit = json[QStringLiteral("didHit")].toBool();
+            emit remoteEnemyShootReceived(enemyId, from, targetPos, didHit);
+        }
+        return;
+    }
+
+    // 23. Authoritative Player Damaged (Host -> Client)
+    if (type == QStringLiteral("player_damaged")) {
+        int targetId = json[QStringLiteral("targetId")].toInt();
+        if (targetId == m_localPlayerId) {
+            int damage = json[QStringLiteral("damage")].toInt();
+            float sourceX = static_cast<float>(json[QStringLiteral("sourceX")].toDouble());
+            float sourceZ = static_cast<float>(json[QStringLiteral("sourceZ")].toDouble());
+            qDebug() << "[MP-CLIENT] Received player_damaged targetId:" << targetId << "damage:" << damage;
+            emit remotePlayerDamaged(targetId, damage, sourceX, sourceZ);
+            emit playerDamaged(targetId, damage, sourceX, sourceZ);
         }
         return;
     }
@@ -784,12 +853,18 @@ void NetworkManager::sendKeyCollected(int keyIndex, const QString &keyName)
 
 void NetworkManager::sendDoorState(int doorId, bool open)
 {
+    sendDoorToggle(doorId, open);
+}
+
+void NetworkManager::sendDoorToggle(int doorId, bool isOpen)
+{
     if (!m_isMultiplayer || !m_gameStarted) return;
 
     QJsonObject json;
-    json[QStringLiteral("type")] = QStringLiteral("door");
+    json[QStringLiteral("type")] = QStringLiteral("door_toggle");
+    json[QStringLiteral("senderId")] = m_localPlayerId;
     json[QStringLiteral("doorId")] = doorId;
-    json[QStringLiteral("open")] = open;
+    json[QStringLiteral("isOpen")] = isOpen;
 
     if (m_isHost) {
         sendToAllClients(json);
@@ -798,7 +873,24 @@ void NetworkManager::sendDoorState(int doorId, bool open)
     }
 }
 
-void NetworkManager::sendEnemyHit(int enemyIndex, float damage)
+void NetworkManager::sendPickupTaken(const QString &category, int pickupId)
+{
+    if (!m_isMultiplayer || !m_gameStarted) return;
+
+    QJsonObject json;
+    json[QStringLiteral("type")] = QStringLiteral("pickup_taken");
+    json[QStringLiteral("senderId")] = m_localPlayerId;
+    json[QStringLiteral("category")] = category;
+    json[QStringLiteral("pickupId")] = pickupId;
+
+    if (m_isHost) {
+        sendToAllClients(json);
+    } else if (!m_hostAddress.isEmpty()) {
+        sendJsonTo(json, QHostAddress(m_hostAddress), m_hostPort);
+    }
+}
+
+void NetworkManager::sendEnemyHit(int enemyIndex, float damage, bool isHeadshot)
 {
     if (!m_isMultiplayer || !m_gameStarted) return;
 
@@ -807,6 +899,8 @@ void NetworkManager::sendEnemyHit(int enemyIndex, float damage)
     json[QStringLiteral("id")] = enemyIndex;
     json[QStringLiteral("enemyIndex")] = enemyIndex;
     json[QStringLiteral("damage")] = damage;
+    json[QStringLiteral("isHeadshot")] = isHeadshot;
+    json[QStringLiteral("attackerId")] = m_localPlayerId;
 
     if (m_isHost) {
         sendToAllClients(json);
@@ -839,6 +933,49 @@ void NetworkManager::broadcastEnemiesSync(const QJsonArray &enemies)
     json[QStringLiteral("enemies")] = enemies;
 
     sendToAllClients(json);
+}
+
+void NetworkManager::broadcastEnemyShoot(int enemyId, float fx, float fy, float fz,
+                                         float tx, float ty, float tz, bool didHit)
+{
+    if (!m_isMultiplayer || !m_isHost || !m_gameStarted) return;
+
+    QJsonObject json;
+    json[QStringLiteral("type")] = QStringLiteral("enemy_shoot");
+    json[QStringLiteral("id")] = enemyId;
+    json[QStringLiteral("fx")] = fx;
+    json[QStringLiteral("fy")] = fy;
+    json[QStringLiteral("fz")] = fz;
+    json[QStringLiteral("tx")] = tx;
+    json[QStringLiteral("ty")] = ty;
+    json[QStringLiteral("tz")] = tz;
+    json[QStringLiteral("didHit")] = didHit;
+
+    sendToAllClients(json);
+}
+
+void NetworkManager::sendPlayerDamaged(int targetId, int damage, float sourceX, float sourceZ)
+{
+    if (!m_isMultiplayer || !m_isHost || !m_gameStarted) return;
+
+    QJsonObject json;
+    json[QStringLiteral("type")] = QStringLiteral("player_damaged");
+    json[QStringLiteral("targetId")] = targetId;
+    json[QStringLiteral("damage")] = damage;
+    json[QStringLiteral("sourceX")] = sourceX;
+    json[QStringLiteral("sourceZ")] = sourceZ;
+
+    bool sentDirect = false;
+    for (const auto &p : m_players) {
+        if (!p.isHost && p.id == targetId) {
+            sendJsonTo(json, p.address, p.port);
+            sentDirect = true;
+            break;
+        }
+    }
+    if (!sentDirect) {
+        sendToAllClients(json);
+    }
 }
 
 void NetworkManager::broadcastWorldSnapshot(const QJsonObject &snapshot)

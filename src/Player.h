@@ -37,6 +37,7 @@ class Player : public QObject
     Q_PROPERTY(bool isGrounded READ isGrounded NOTIFY groundedChanged)
     Q_PROPERTY(bool isMoving READ isMoving NOTIFY movingChanged)
     Q_PROPERTY(bool hasHeavyWeapon READ hasHeavyWeapon WRITE setHasHeavyWeapon NOTIFY hasHeavyWeaponChanged)
+    Q_PROPERTY(bool hasShotgun READ hasShotgun WRITE setHasShotgun NOTIFY hasShotgunChanged)
     Q_PROPERTY(int currentWeaponIndex READ currentWeaponIndex WRITE setCurrentWeaponIndex NOTIFY currentWeaponIndexChanged)
 
 public:
@@ -44,10 +45,13 @@ public:
 
     Q_INVOKABLE bool hasHeavyWeapon() const;
     Q_INVOKABLE void setHasHeavyWeapon(bool has);
+    Q_INVOKABLE bool hasShotgun() const;
+    Q_INVOKABLE void setHasShotgun(bool has);
     Q_INVOKABLE int currentWeaponIndex() const;
     Q_INVOKABLE void setCurrentWeaponIndex(int index);
     Q_INVOKABLE void switchWeapon();
     Q_INVOKABLE void giveHeavyWeapon();
+    Q_INVOKABLE void giveShotgun();
 
     // World association
     GameWorld* world() const;
@@ -118,6 +122,7 @@ signals:
     void damageTaken(int amount);
     void healed(int amount);
     void hasHeavyWeaponChanged(bool has);
+    void hasShotgunChanged(bool has);
     void currentWeaponIndexChanged(int index);
 
 private:
@@ -127,8 +132,9 @@ private:
     HealthSystem *m_healthSystem;
     Inventory *m_inventory;
 
-    // Weapon ownership & active index (0 = Sniper, 1 = Plasma Repeater)
+    // Weapon ownership & active index (0 = Sniper, 1 = Plasma Repeater, 2 = Shotgun)
     bool m_hasHeavyWeapon;
+    bool m_hasShotgun;
     int m_currentWeaponIndex;
 
     // Position & Kinematics

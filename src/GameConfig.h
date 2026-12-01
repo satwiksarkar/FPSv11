@@ -41,7 +41,7 @@ namespace GameConfig {
     constexpr int SNIPER_MAGAZINE_SIZE_EASY = 10;     // Easy mode magazine capacity (10 rounds in Level 3)
     constexpr int SNIPER_MAGAZINE_SIZE_HARD = 5;      // Hard mode magazine capacity (5 rounds in Level 3)
     constexpr int SNIPER_RESERVE_AMMO = 20;           // Initial reserve ammo
-    constexpr float SNIPER_RELOAD_TIME = 2.2f;        // Reload duration in seconds
+    constexpr float SNIPER_RELOAD_TIME = 2.0f;        // Reload duration in seconds (2.0s AK-47 reload)
     constexpr int PLAYER_HEADSHOT_DAMAGE = 100;       // Instantly eliminates enemy targets
     constexpr int PLAYER_BODYSHOT_DAMAGE = 40;        // Body hit damage
     constexpr int ENEMY_HEADSHOT_DAMAGE = 50;         // Enemy head hit on player
@@ -62,18 +62,29 @@ namespace GameConfig {
     constexpr int AMMO_PICKUP_HEAVY = 30;             // +30 heavy rounds per ammo tile (if owned)
 
     // === Enemy Archetypes: Drone (Melee Chaser) ===
-    constexpr int DRONE_HEALTH = 40;                  // Fragile melee pursuer
+    constexpr int DRONE_HEALTH = 40;                  // Fragile melee pursuer (Strictly unchanged)
     constexpr float DRONE_SPEED = 300.0f;             // ~3 blocks per second (3 * 100 units/s)
     constexpr int DRONE_MELEE_DAMAGE = 5;             // Damage dealt per melee hit (halved from 10)
     constexpr float DRONE_ATTACK_COOLDOWN = 1.0f;     // Attack frequency (every 1.0s)
-    constexpr float DRONE_ATTACK_RANGE = 120.0f;      // ~1.2 blocks strike distance
+    constexpr float DRONE_ATTACK_RANGE = 140.0f;      // Expanded strike distance
+    constexpr float DRONE_DETECT_RANGE = 3500.0f;     // Expanded room-scale detection range
+    constexpr float DRONE_SHOOT_RANGE = 2500.0f;      // Expanded shooter drone plasma range
 
     // === Enemy Archetypes: Sentinel (Ranged Gunner) ===
-    constexpr int SENTINEL_HEALTH = 100;              // Armored ranged turret/mech
+    constexpr int SENTINEL_HEALTH = 200;              // Rebalanced: Exactly 2 rifle headshots (2 x 100 HP) or 5 body hits (5 x 40 HP)
     constexpr float SENTINEL_SHOOT_INTERVAL = 2.0f;   // 2.0s between burst shots
     constexpr int SENTINEL_DAMAGE = 15;               // 15 damage per hit on body
     constexpr float SENTINEL_ACCURACY = 0.60f;        // 60% accuracy
-    constexpr float SENTINEL_RANGE_TILES = 13.0f;     // Tactical room-scale range ~13 tiles (1300 units)
+    constexpr float SENTINEL_RANGE_TILES = 35.0f;     // Significantly expanded attack & detection range ~35 tiles (3500 units)
+    constexpr float SENTINEL_ATTACK_RADIUS = 3500.0f; // Long corridor & room-scale attack radius
+
+    // === Shotgun Weapon Tuning (Single-Shot Breaching Weapon) ===
+    constexpr int SHOTGUN_DAMAGE = 220;               // Highest damage weapon: 1-shots Sentinels (200 HP) and Drones (40 HP)
+    constexpr float SHOTGUN_FIRE_COOLDOWN = 0.5f;     // Single-shot cycle delay
+    constexpr int SHOTGUN_MAGAZINE_SIZE = 1;          // 1 shell capacity (triggers reload after every single shot)
+    constexpr int SHOTGUN_RESERVE_AMMO = 6;           // Initial reserve cartridges
+    constexpr float SHOTGUN_RELOAD_TIME = 1.6f;       // Single-shell reload duration
+    constexpr int AMMO_PICKUP_SHOTGUN = 4;            // +4 cartridges per Shotgun Cartridge pickup box
 
     // === Boss: Cooling Vents & Mainframe ===
     constexpr int COOLING_VENT_HEALTH = 150;          // Health per cooling vent

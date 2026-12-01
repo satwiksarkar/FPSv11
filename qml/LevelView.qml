@@ -730,7 +730,7 @@ Node {
             arrowColor: "#2ecc71" // Emerald Green
             active: root.levelManager && root.levelManager.currentLevel === 1 &&
                     root.levelManager.collectedKeysCount >= 4 &&
-                    root.levelManager.circuitPuzzleCompleted
+                    root.puzzleManager && root.puzzleManager.powerSolved
         }
 
         visible: root.levelManager && (
@@ -810,6 +810,88 @@ Node {
             position: Qt.vector3d(0, 30, 0)
             color: "#00e5ff"
             brightness: 5.0
+        }
+    }
+
+    // ==================== SHOTGUN WEAPON PICKUP (LEVEL 2) ====================
+    Node {
+        id: shotgunPickupNode
+        visible: root.levelManager && root.levelManager.currentLevel === 2 && !root.levelManager.shotgunCollected
+        position: root.levelManager ? root.levelManager.shotgunSpawnPosition : Qt.vector3d(450, 25, 4650)
+
+        property real rotAngle: 0.0
+        NumberAnimation on rotAngle {
+            from: 0; to: 360; duration: 2800; loops: Animation.Infinite; running: true
+        }
+        eulerRotation: Qt.vector3d(15, rotAngle, 0)
+
+        // 3D Voxel Tactical Shotgun Model (Steel Barrel, Walnut Stock, Pump Grip)
+        Model {
+            source: "#Cube"
+            scale: Qt.vector3d(0.12, 0.16, 0.45)
+            materials: [ PrincipledMaterial { baseColor: "#212121"; roughness: 0.3; metalness: 0.9 } ]
+        }
+        Model {
+            source: "#Cube"
+            scale: Qt.vector3d(0.10, 0.09, 0.75)
+            position: Qt.vector3d(0, 0.04, 0.25)
+            materials: [ PrincipledMaterial { baseColor: "#37474f"; roughness: 0.2; metalness: 0.95 } ]
+        }
+        Model {
+            source: "#Cube"
+            scale: Qt.vector3d(0.10, 0.18, 0.35)
+            position: Qt.vector3d(0, -0.06, -0.32)
+            materials: [ PrincipledMaterial { baseColor: "#8d6e63"; roughness: 0.7 } ]
+        }
+        PointLight {
+            position: Qt.vector3d(0, 30, 0)
+            color: "#ff5722"
+            brightness: 6.0
+        }
+    }
+
+    // ==================== SHOTGUN CARTRIDGE PICKUPS (LEVEL 2) ====================
+    Repeater3D {
+        model: (root.levelManager && root.levelManager.currentLevel === 2) ? root.levelManager.shotgunAmmoBoxes : []
+
+        Node {
+            position: Qt.vector3d(modelData.x, modelData.y + 12, modelData.z)
+
+            property real rotAngle: 0.0
+            NumberAnimation on rotAngle {
+                from: 0; to: 360; duration: 4000; loops: Animation.Infinite; running: true
+            }
+            eulerRotation: Qt.vector3d(0, rotAngle, 0)
+
+            // Distinct Crimson / Brass Shell Box
+            Model {
+                source: "#Cube"
+                scale: Qt.vector3d(0.35, 0.28, 0.35)
+                materials: [
+                    PrincipledMaterial {
+                        baseColor: "#b71c1c"
+                        metalness: 0.65
+                        roughness: 0.35
+                    }
+                ]
+            }
+            Model {
+                source: "#Cube"
+                position: Qt.vector3d(0, 15, 0)
+                scale: Qt.vector3d(0.38, 0.06, 0.38)
+                materials: [
+                    PrincipledMaterial {
+                        baseColor: "#ffd700"
+                        metalness: 0.95
+                        roughness: 0.2
+                    }
+                ]
+            }
+            PointLight {
+                position: Qt.vector3d(0, 20, 0)
+                color: "#ff3d00"
+                brightness: 2.5
+            }
         }
     }
 
@@ -1558,8 +1640,8 @@ Node {
                 id: arrowLaserCage
                 position: Qt.vector3d(4150, 215, 2650)
                 baseHeight: 215
-                arrowColor: (!root.levelManager || root.levelManager.laserCageDisabled) ? "#00e5ff" : "#ff4757"
-                active: root.levelManager && root.levelManager.currentLevel === 1 && !root.levelManager.isKeyCollected(1)
+                arrowColor: (!root.levelManager || !root.levelManager.laserCageActive) ? "#00e5ff" : "#ff4757"
+                active: root.levelManager && root.levelManager.currentLevel === 1 && !root.levelManager.hasKey(1)
             }
 
             // 3 Shootable Glowing Power Targets hanging from Rafters (Y=380..420)
@@ -1668,7 +1750,7 @@ Node {
                 position: Qt.vector3d(950, 50, 1150)
                 baseHeight: 50
                 arrowColor: "#00e5ff" // Neon Cyan
-                active: root.levelManager && root.levelManager.currentLevel === 1 && !root.levelManager.isKeyCollected(2)
+                active: root.levelManager && root.levelManager.currentLevel === 1 && !root.levelManager.hasKey(2)
             }
 
             // Raised Keycard Pedestal holding Key 3 at (950, 0, 1150)
@@ -1797,7 +1879,7 @@ Node {
                 position: Qt.vector3d(3650, 235, 620)
                 baseHeight: 235
                 arrowColor: "#f1c40f" // Electric Gold
-                active: root.levelManager && root.levelManager.currentLevel === 1 && !root.levelManager.circuitPuzzleCompleted
+                active: root.levelManager && root.levelManager.currentLevel === 1 && !(root.puzzleManager && root.puzzleManager.powerSolved)
             }
             // Floating 3D Navigation Arrow over Key 4 Pedestal on Catwalk (appears when wiring is fixed)
             TaskArrow {
@@ -1805,7 +1887,7 @@ Node {
                 position: Qt.vector3d(3850, 230, 1150)
                 baseHeight: 230
                 arrowColor: "#00e5ff" // Neon Cyan
-                active: root.levelManager && root.levelManager.currentLevel === 1 && root.levelManager.circuitPuzzleCompleted && !root.levelManager.isKeyCollected(3)
+                active: root.levelManager && root.levelManager.currentLevel === 1 && (root.puzzleManager && root.puzzleManager.powerSolved) && !root.levelManager.hasKey(3)
             }
 
             // Elevated 2m Central Platform / Catwalk (Platform height: 200, Rows 10..12, Cols 37..39 -> X=3850, Z=1150)

@@ -12,6 +12,7 @@
 #include "GameWorld.h"
 #include "Player.h"
 #include "GameManager.h"
+#include "NetworkManager.h"
 
 /**
  * @brief The EnemyManager class manages an object pool of Enemy instances.
@@ -31,6 +32,7 @@ class EnemyManager : public QObject
     Q_PROPERTY(int activeCount READ activeCount NOTIFY activeCountChanged)
     Q_PROPERTY(int maxActive READ maxActive CONSTANT)
     Q_PROPERTY(int totalKills READ totalKills NOTIFY totalKillsChanged)
+    Q_PROPERTY(bool isAuthoritative READ isAuthoritative WRITE setAuthoritative NOTIFY authoritativeChanged)
 
     // Nearest enemy info for HUD health bar
     Q_PROPERTY(int nearestEnemyHealth READ nearestEnemyHealth NOTIFY nearestEnemyChanged)
@@ -56,6 +58,9 @@ public:
 
     // Lifecycle
     Q_INVOKABLE void setWorld(GameWorld *world);
+    Q_INVOKABLE void setNetworkManager(NetworkManager *nm);
+    bool isAuthoritative() const { return m_isAuthoritative; }
+    Q_INVOKABLE void setAuthoritative(bool auth);
     Q_INVOKABLE bool spawnDrone(const QVector3D &position);
     Q_INVOKABLE bool spawnDrone(const QVector3D &position, bool canShoot);
     Q_INVOKABLE bool spawnSentinel(const QVector3D &position,
@@ -63,8 +68,15 @@ public:
                                    const QRectF &leashBounds = QRectF());
     Q_INVOKABLE void updateAll(float deltaTime, const QVector3D &playerPos,
                                 Player *player, GameManager *gameManager);
+    Q_INVOKABLE void updateAllMultiplayer(float deltaTime, const QVector3D &playerPos,
+                                           Player *player, GameManager *gameManager,
+                                           bool localPlayerDowned);
+    Q_INVOKABLE void updateRemoteEnemies(float deltaTime, const QVector3D &playerPos);
+    Q_INVOKABLE void reportClientHit(Enemy *e, int damage, bool isHeadshot);
     Q_INVOKABLE void clearAll();
     Q_INVOKABLE void setTargetEnemy(Enemy *e);
+    Q_INVOKABLE void alertEnemiesInArea(const QRectF &bounds, const QVector3D &playerPos);
+    Q_INVOKABLE void alertEnemiesInSameRoom(const QVector3D &playerPos);
 
     /**
      * @brief Checks all active enemies against a ray for hit detection.
@@ -90,17 +102,23 @@ signals:
     void activeCountChanged(int count);
     void totalKillsChanged(int kills);
     void nearestEnemyChanged();
+    void authoritativeChanged(bool auth);
     void enemyKilled(Enemy *enemy);
     void enemySpawned(Enemy *enemy);
     void enemyDamaged(int index, int damage, bool isHeadshot);
+    void clientEnemyHit(int index, int damage, bool isHeadshot);
+    void remotePlayerAttacked(int targetPlayerId, int damage, float sourceX, float sourceZ);
     void enemyShotFired();
     void enemyBulletFired(const QVector3D &from, const QVector3D &targetPos, bool didHit);
+    void enemyBulletFiredWithId(int enemyId, const QVector3D &from, const QVector3D &targetPos, bool didHit);
 
 private:
     Enemy* findInactiveEnemy(Enemy::EnemyType type);
 
     QList<Enemy*> m_pool;
     GameWorld *m_world;
+    QPointer<NetworkManager> m_networkManager;
+    bool m_isAuthoritative;
     int m_totalKills;
 
     // Cached nearest enemy info

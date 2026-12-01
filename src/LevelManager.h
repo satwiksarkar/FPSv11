@@ -44,6 +44,9 @@ class LevelManager : public QObject
     Q_PROPERTY(bool loadingBayTriggered READ isLoadingBayTriggered NOTIFY loadingBayTriggeredChanged)
     Q_PROPERTY(bool heavyWeaponCollected READ isHeavyWeaponCollected NOTIFY heavyWeaponCollectedChanged)
     Q_PROPERTY(QVector3D heavyWeaponSpawnPosition READ heavyWeaponSpawnPosition CONSTANT)
+    Q_PROPERTY(bool shotgunCollected READ isShotgunCollected NOTIFY shotgunCollectedChanged)
+    Q_PROPERTY(QVector3D shotgunSpawnPosition READ shotgunSpawnPosition CONSTANT)
+    Q_PROPERTY(QVariantList shotgunAmmoBoxes READ shotgunAmmoBoxes NOTIFY shotgunAmmoBoxesChanged)
 
     // Door system properties (Day 1)
     Q_PROPERTY(QVariantList doors READ doors NOTIFY doorsChanged)
@@ -106,6 +109,9 @@ public:
     bool isLoadingBayTriggered() const;
     bool isHeavyWeaponCollected() const;
     QVector3D heavyWeaponSpawnPosition() const;
+    bool isShotgunCollected() const;
+    QVector3D shotgunSpawnPosition() const;
+    QVariantList shotgunAmmoBoxes() const;
 
     // Door system getters
     QVariantList doors() const;
@@ -163,6 +169,8 @@ public:
     QVariantList powerRelays() const;
     int checkRayHitRelays(const QVector3D &origin, const QVector3D &dir, float &outHitDist);
     Q_INVOKABLE bool destroyRelay(int index);
+    Q_INVOKABLE bool destroyRelayRemote(int index);
+    Q_INVOKABLE void reconcileRelays(const QVariantList &destroyedIndices, bool laserCageActive);
 
     // Level 1: 4-Digit Environmental Code & Keypad Overlay (Exit Elevator)
     int k1Digit() const;
@@ -189,6 +197,7 @@ public:
     Q_INVOKABLE bool hasKey(int keyIndex, int level = -1) const;
     Q_INVOKABLE bool hasAllKeys(int level = -1) const;
     Q_INVOKABLE bool collectKey(int keyIndex, bool playerAlive = true);
+    Q_INVOKABLE bool collectKeyRemote(int keyIndex);
     Q_INVOKABLE void resetCurrentLevelKeys();
     Q_INVOKABLE void resetMissionKeys(int level);
     Q_INVOKABLE void resetAllCampaignKeys();
@@ -203,6 +212,9 @@ public:
     Q_INVOKABLE int getTileAtWorldPos(float x, float z) const;
     Q_INVOKABLE bool isStaticSolidTile(int row, int col) const;
     Q_INVOKABLE bool isSolidTile(int row, int col) const;
+    Q_INVOKABLE bool isDoorTile(int row, int col) const;
+    Q_INVOKABLE bool isInSameRoom(const QVector3D &posA, const QVector3D &posB) const;
+    Q_INVOKABLE bool isInStorageRoom(const QVector3D &pos) const;
     Q_INVOKABLE QByteArray getMapData() const;
 
     // Door system API
@@ -230,6 +242,8 @@ public:
     Q_INVOKABLE bool interactWithTargetDoor(const QVector3D &playerPos,
                                             EnemyManager *enemyManager = nullptr,
                                             bool playerAlive = true);
+    Q_INVOKABLE bool setDoorOpenRemote(int index, bool open);
+    Q_INVOKABLE void reconcileDoorState(int index, bool shouldBeOpen);
 
     bool evaluateDoorAccess(const Door *door, QString &outDenyReason) const;
 
@@ -238,9 +252,20 @@ public:
 
     // Dynamic ammo tile consumption (returns true if newly collected)
     Q_INVOKABLE bool consumeAmmoTile(float x, float z);
+    Q_INVOKABLE void markAmmoTileConsumed(int tileKey);
+    Q_INVOKABLE QVariantList consumedAmmoTiles() const;
 
     // Heavy weapon pickup consumption
     Q_INVOKABLE bool consumeHeavyWeaponTile(float x, float z);
+    Q_INVOKABLE void setHeavyWeaponCollected(bool collected);
+
+    // Shotgun weapon & cartridge consumption
+    Q_INVOKABLE bool consumeShotgunTile(float x, float z);
+    Q_INVOKABLE void setShotgunCollected(bool collected);
+    Q_INVOKABLE int consumeShotgunAmmoTile(float x, float z);
+    Q_INVOKABLE void markShotgunAmmoConsumed(int index);
+    Q_INVOKABLE QVariantList consumedShotgunAmmoList() const;
+    Q_INVOKABLE bool isShotgunAmmoCollected(int index) const;
 
     // Trigger trap detection (Stage V6)
     Q_INVOKABLE bool checkTriggerTrap(const QVector3D &playerPos, float playerYaw);
@@ -268,8 +293,11 @@ signals:
     void campaignWon();
     void loadingBayTriggeredChanged();
     void ammoTileCollected(const QVector3D &pos);
+    void ammoTileKeyCollected(int tileKey);
     void heavyWeaponCollectedChanged();
     void heavyWeaponCollected();
+    void shotgunCollectedChanged();
+    void shotgunAmmoBoxesChanged();
     void trapTriggered(const QVector3D &spawnPos, int enemyType);
 
     // Door signals
@@ -325,6 +353,9 @@ private:
     bool m_exitDenyNotified;
     bool m_loadingBayTriggered;
     bool m_heavyWeaponCollected;
+    bool m_shotgunCollected;
+    QList<QVector3D> m_shotgunAmmoSpawns;
+    QSet<int> m_consumedShotgunAmmo;
     QSet<int> m_consumedAmmoTiles;
     QSet<int> m_triggeredTraps;
 

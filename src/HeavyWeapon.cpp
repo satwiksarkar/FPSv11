@@ -148,7 +148,11 @@ HeavyWeapon::HitType HeavyWeapon::shootAll(const QVector3D &origin, const QVecto
     // Case 1: Enemy hit before obstacle
     if (closestType == 1) {
         int dmg = GameConfig::HEAVY_WEAPON_DAMAGE;
-        hitEnemy->takeDamage(dmg, isHeadshot);
+        if (!enemyManager || enemyManager->isAuthoritative()) {
+            hitEnemy->takeDamage(dmg, isHeadshot);
+        } else {
+            enemyManager->reportClientHit(hitEnemy, dmg, isHeadshot);
+        }
         if (enemyManager) {
             enemyManager->setTargetEnemy(hitEnemy);
         }

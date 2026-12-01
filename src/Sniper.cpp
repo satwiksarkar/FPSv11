@@ -21,6 +21,7 @@ Sniper::Sniper(QObject *parent)
     , m_defaultFov(60.0f)
     , m_scopedFov(18.0f)
 {
+    m_reloadCommitRatio = 0.80f; // AK-47 commits ammo on Phase 3 charging handle rack (1.6s / 2.0s)
     qDebug() << "[Sniper] Bolt-action sniper initialized. Default FOV:" << m_defaultFov << "Scoped FOV:" << m_scopedFov;
 }
 
@@ -202,7 +203,11 @@ Sniper::HitType Sniper::shootAll(const QVector3D &origin, const QVector3D &direc
     // Case 1: Enemy hit before any obstacle
     if (closestType == 1) {
         int damage = isHeadshot ? GameConfig::PLAYER_HEADSHOT_DAMAGE : GameConfig::PLAYER_BODYSHOT_DAMAGE;
-        hitEnemy->takeDamage(damage, isHeadshot);
+        if (!enemyManager || enemyManager->isAuthoritative()) {
+            hitEnemy->takeDamage(damage, isHeadshot);
+        } else {
+            enemyManager->reportClientHit(hitEnemy, damage, isHeadshot);
+        }
         if (enemyManager) {
             enemyManager->setTargetEnemy(hitEnemy);
         }

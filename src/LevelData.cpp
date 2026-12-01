@@ -987,6 +987,25 @@ QVector3D LevelData::getLevel2HeavyWeaponSpawn()
     return QVector3D((10.0f + 0.5f) * bs, 25.0f, (60.0f + 0.5f) * bs);
 }
 
+QVector3D LevelData::getLevel2ShotgunSpawn()
+{
+    float bs = GameConfig::BLOCK_SIZE;
+    // Row 46, Col 4 in West Armory Corridor
+    return QVector3D((4.0f + 0.5f) * bs, 25.0f, (46.0f + 0.5f) * bs);
+}
+
+QList<QVector3D> LevelData::getLevel2ShotgunAmmoSpawns()
+{
+    float bs = GameConfig::BLOCK_SIZE;
+    return {
+        QVector3D((4.0f + 0.5f) * bs, 25.0f, (48.0f + 0.5f) * bs),
+        QVector3D((12.0f + 0.5f) * bs, 25.0f, (22.0f + 0.5f) * bs),
+        QVector3D((26.0f + 0.5f) * bs, 25.0f, (24.0f + 0.5f) * bs),
+        QVector3D((52.0f + 0.5f) * bs, 25.0f, (16.0f + 0.5f) * bs),
+        QVector3D((42.0f + 0.5f) * bs, 25.0f, (50.0f + 0.5f) * bs)
+    };
+}
+
 // ==================== LEVEL 3 ENTITY SPAWNS & PICKUPS ====================
 
 QList<QVector3D> LevelData::getLevel3VentPositions()

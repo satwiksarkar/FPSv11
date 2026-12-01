@@ -197,7 +197,9 @@ Node {
         id: characterRig
         position: Qt.vector3d(0, root.isDowned ? -25.0 : (root.bobOffset + root.crouchOffset), 0)
         eulerRotation.x: root.isDead ? 85.0 : (root.isDowned ? 80.0 : (root.isCrouching ? 15.0 : 0.0))
-        eulerRotation.y: root.yaw
+        // Body mesh faces +Z while Player forward is (sin(yaw), 0, -cos(yaw));
+        // (180 - yaw) aligns character front & rifle barrel with player look/walk direction.
+        eulerRotation.y: 180.0 - root.yaw
         Behavior on eulerRotation.x { NumberAnimation { duration: 250 } }
 
         // ---------- 1. LOWER TORSO / PELVIS (Y = 90..112) ----------
@@ -449,15 +451,18 @@ Node {
                 // ---------- 6. WEAPON ATTACHMENT POINT ----------
                 Node {
                     id: weaponMount
-                    position: Qt.vector3d(-6, -26, 12)
-                    eulerRotation.x: 90.0
+                    position: Qt.vector3d(-6, -24, 6)
+                    // Shoulder (-25) + Forearm (-45) = -70; +160 yields net +90 deg so +Y barrel aims level forward (+Z)
+                    eulerRotation.x: 160.0
 
-                    // Rifle Body
+                    // Weapon Body
                     Model {
                         source: "#Cube"
                         scale: (root.currentWeaponIndex === 1)
                             ? Qt.vector3d(0.08, 0.55, 0.14)  // Heavy Weapon
-                            : Qt.vector3d(0.06, 0.75, 0.10)  // Sniper Rifle
+                            : ((root.currentWeaponIndex === 2)
+                                ? Qt.vector3d(0.09, 0.60, 0.12)  // Shotgun
+                                : Qt.vector3d(0.06, 0.75, 0.10)) // Sniper Rifle
                         materials: [ matWeapon ]
                     }
                     // Rifle Barrel
@@ -467,12 +472,11 @@ Node {
                         scale: Qt.vector3d(0.025, 0.25, 0.025)
                         materials: [ matWeapon ]
                     }
-                    // Rifle Scope
+                    // Rifle Scope (aligned parallel to barrel, mounted on top)
                     Model {
-                        position: Qt.vector3d(0, 5, 8)
+                        position: Qt.vector3d(0, 5, -8)
                         source: "#Cylinder"
                         scale: Qt.vector3d(0.03, 0.18, 0.03)
-                        eulerRotation.x: 90
                         materials: [ PrincipledMaterial { baseColor: "#111418"; metalness: 0.9; roughness: 0.2 } ]
                     }
 

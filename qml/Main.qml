@@ -13,7 +13,13 @@ Window {
     color: "#090B0E"
 
     onActiveFocusItemChanged: {
-        if (!inputHandler.activeFocus) {
+        var shouldLockViewportFocus =
+            (gameManager && gameManager.isPlaying &&
+             (!puzzleManager || puzzleManager.activePuzzle === 0) &&
+             (!levelManager || !levelManager.keypadVisible)) ||
+            root.showingPrologue ||
+            root.showingLevelBriefing
+        if (shouldLockViewportFocus && !inputHandler.activeFocus) {
             inputHandler.forceActiveFocus()
         }
     }
@@ -67,13 +73,73 @@ Window {
         )
     }
 
+    // Cancel all active weapon reload animations and reset viewmodel sub-meshes
+    function cancelAllWeaponReloads() {
+        if (sniperWeapon) sniperWeapon.cancelReload()
+        if (shotgunWeapon) shotgunWeapon.cancelReload()
+        if (heavyWeapon) heavyWeapon.cancelReload()
+
+        if (akReloadAnim && akReloadAnim.running) akReloadAnim.stop()
+        if (shotgunReloadAnim && shotgunReloadAnim.running) shotgunReloadAnim.stop()
+
+        // Reset AK-47 viewmodel and sub-mesh transforms
+        if (weaponHolder) {
+            weaponHolder.position = Qt.vector3d(18, -14, -38)
+            weaponHolder.eulerRotation = Qt.vector3d(0, 180, 0)
+        }
+        if (rifleMagazineNode) {
+            rifleMagazineNode.position = Qt.vector3d(0, 0, 0)
+            rifleMagazineNode.eulerRotation = Qt.vector3d(0, 0, 0)
+            rifleMagazineNode.opacity = 1.0
+            rifleMagazineNode.visible = true
+        }
+        if (rifleChargingHandleNode) {
+            rifleChargingHandleNode.position = Qt.vector3d(-2.8, 1.2, 2.0)
+        }
+
+        // Reset Shotgun viewmodel and sub-mesh transforms
+        if (shotgunHolder) {
+            shotgunHolder.position = Qt.vector3d(18, -14, -36)
+            shotgunHolder.eulerRotation = Qt.vector3d(0, 180, 0)
+        }
+        if (shotgunBarrelAssembly) {
+            shotgunBarrelAssembly.eulerRotation = Qt.vector3d(0, 0, 0)
+        }
+        if (spentShellNode) spentShellNode.visible = false
+        if (freshCartridgeNode) freshCartridgeNode.visible = false
+    }
+
+    property bool applyingRemoteWorldUpdate: false
+
+    function applyRemotePickup(category, pickupId) {
+        root.applyingRemoteWorldUpdate = true
+        if (category === "pickup") {
+            var p = root.getPickupById(pickupId)
+            if (p && !p.isCollected) {
+                p.setCollected(true)
+            }
+        } else if (category === "ammo") {
+            levelManager.markAmmoTileConsumed(pickupId)
+        } else if (category === "shotgun") {
+            levelManager.setShotgunCollected(true)
+        } else if (category === "shotgun_ammo") {
+            levelManager.markShotgunAmmoConsumed(pickupId)
+        } else if (category === "heavy_weapon") {
+            levelManager.setHeavyWeaponCollected(true)
+        } else if (category === "key") {
+            levelManager.collectKeyRemote(pickupId)
+        }
+        root.applyingRemoteWorldUpdate = false
+    }
+
     // ==================== LEVEL 1 PUZZLE MANAGER ====================
     PuzzleManager {
         id: puzzleManager
         onPuzzleCompleted: function(puzzleId, name) {
             console.log("[Main] Puzzle completed:", puzzleId, name)
             playSound("pickup")
-            if (networkManager && networkManager.isMultiplayer) {
+            if (!root.applyingRemoteWorldUpdate && networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Puzzle solved:", puzzleId, name)
                 networkManager.sendWorldEvent("vault", puzzleId, 1)
             }
         }
@@ -92,25 +158,63 @@ Window {
             animationManager.spawnTracer(from, dir, wpn === 1 ? 1 : 0)
         }
         onRemoteKeyCollected: function(keyIndex, keyName) {
-            levelManager.collectKey(keyIndex)
-            root.hitNotificationText = "TEAMMATE RETRIEVED " + keyName
-            root.hitNotificationColor = "#2ecc71"
-            hitNotificationTimer.restart()
-            playSound("pickup")
-        }
-        onRemoteDoorTriggered: function(doorId, open) {
-            playSound("door")
-            var d = levelManager.doorAt(doorId)
-            if (d) {
-                if (open) d.open()
-                else d.setOpen(false)
+            root.applyingRemoteWorldUpdate = true
+            var newlyAdded = levelManager.collectKeyRemote(keyIndex)
+            root.applyingRemoteWorldUpdate = false
+            if (newlyAdded) {
+                root.hitNotificationText = "TEAMMATE RETRIEVED " + keyName
+                root.hitNotificationColor = "#2ecc71"
+                hitNotificationTimer.restart()
+                playSound("pickup")
             }
         }
-        onRemoteEnemyDamaged: function(enemyIndex, damage) {
+        onRemoteDoorTriggered: function(doorId, open) {
+            console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Applying remote door_toggle doorId=" + doorId + " open=" + open)
+            if (levelManager.setDoorOpenRemote(doorId, open)) {
+                playSound("door")
+            }
+        }
+        onRemotePickupTaken: function(category, pickupId) {
+            console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Applying remote pickup_taken category=" + category + " id=" + pickupId)
+            root.applyRemotePickup(category, pickupId)
+        }
+        onRemoteEnemyHitReceived: function(enemyIndex, damage, isHeadshot, attackerId) {
             if (networkManager.isHost) {
                 var e = enemyManager.enemyAt(enemyIndex)
-                if (e && !e.isDead) {
-                    e.takeDamage(damage)
+                console.log("[MP-HOST] Received client enemy_hit id=" + enemyIndex + " dmg=" + damage + " attacker=" + attackerId + " alive=" + (e && e.isActive && !e.isDead))
+                if (e && e.isActive && !e.isDead) {
+                    var attackerPos = player.position
+                    var rem = networkManager.remotePlayers
+                    for (var i = 0; i < rem.length; ++i) {
+                        if (rem[i].id === attackerId) {
+                            attackerPos = Qt.vector3d(rem[i].x, rem[i].y, rem[i].z)
+                            break
+                        }
+                    }
+                    e.engageTargetFrom(attackerId, attackerPos)
+                    e.takeDamage(damage, isHeadshot)
+                    root.broadcastEnemiesNow()
+                }
+            }
+        }
+        onRemoteEnemyShootReceived: function(enemyId, from, targetPos, didHit) {
+            if (!networkManager.isHost) {
+                var e = enemyManager.enemyAt(enemyId)
+                if (e) e.triggerRemoteMuzzleFlash()
+                animationManager.spawnTracer(from, targetPos, 2)
+                playSound("enemy_gunshot")
+            }
+        }
+        onPlayerDamaged: function(targetId, damage, sourceX, sourceZ) {
+            if (targetId === networkManager.myPlayerId) {
+                console.log("[MP-CLIENT] onPlayerDamaged targetId=" + targetId + " dmg=" + damage)
+            }
+        }
+        onRemotePlayerDamaged: function(targetId, damage, sourceX, sourceZ) {
+            if (targetId === networkManager.myPlayerId) {
+                if (!player.isDead && !root.playerIsDowned && root.playerInvulnerableTimer <= 0) {
+                    console.log("[MP-CLIENT] Deducting HP dmg=" + damage + " from P" + targetId)
+                    player.takeDamage(damage)
                 }
             }
         }
@@ -119,29 +223,39 @@ Window {
         }
         onRemoteEnemiesSynced: function(enemies) {
             if (!networkManager.isHost) {
+                var activeIds = {}
                 for (var i = 0; i < enemies.length; ++i) {
                     var item = enemies[i]
+                    activeIds[item.id] = true
                     var e = enemyManager.enemyAt(item.id)
                     if (e) {
-                        e.syncRemoteState(Qt.vector3d(item.x, item.y, item.z), item.yaw, item.hp, item.isDead)
+                        var st = (item.state !== undefined) ? item.state : -1
+                        var cs = (item.canShoot !== undefined) ? item.canShoot : false
+                        var sh = (item.isShooting !== undefined) ? item.isShooting : false
+                        e.syncRemoteExtended(Qt.vector3d(item.x, item.y, item.z), item.yaw, item.hp, item.isDead, st, cs, sh)
+                    }
+                }
+                var total = enemyManager.poolSize()
+                for (var k = 0; k < total; ++k) {
+                    if (!activeIds[k]) {
+                        var poolEnemy = enemyManager.enemyAt(k)
+                        if (poolEnemy && poolEnemy.isActive) {
+                            poolEnemy.deactivateRemote()
+                        }
                     }
                 }
             }
         }
         onRemoteWorldEventReceived: function(category, entityId, state) {
+            root.applyingRemoteWorldUpdate = true
             if (category === "door") {
-                var d = levelManager.doorAt(entityId)
-                if (d) {
-                    if (state === 1) d.open()
-                    else d.setOpen(false)
+                if (levelManager.setDoorOpenRemote(entityId, state === 1)) {
+                    playSound("door")
                 }
-            } else if (category === "pickup") {
-                var p = root.getPickupById(entityId)
-                if (p && !p.isCollected) {
-                    p.setCollected(true)
-                }
+            } else if (category === "pickup" || category === "ammo" || category === "shotgun" || category === "shotgun_ammo" || category === "heavy_weapon" || category === "key") {
+                root.applyRemotePickup(category, entityId)
             } else if (category === "target") {
-                levelManager.destroyRelay(entityId)
+                levelManager.destroyRelayRemote(entityId)
             } else if (category === "vault") {
                 if (entityId === 1) puzzleManager.setCraneSolved(true)
                 else if (entityId === 2) puzzleManager.setPowerSolved(true)
@@ -149,14 +263,27 @@ Window {
                 else if (entityId === 4) puzzleManager.setCoolantSolved(true)
             } else if (category === "laser_cage") {
                 levelManager.setLaserCageActive(state !== 0)
+            } else if (category === "override_code") {
+                levelManager.setOverrideCodeSolved(state !== 0)
+                if (state !== 0) {
+                    for (var dIdx = 0; dIdx < levelManager.doorCount(); ++dIdx) {
+                        var exitD = levelManager.doorAt(dIdx)
+                        if (exitD && exitD.doorType === Door.MainExit) {
+                            levelManager.setDoorOpenRemote(dIdx, true)
+                        }
+                    }
+                }
             }
+            root.applyingRemoteWorldUpdate = false
         }
         onRemoteWorldSnapshotReceived: function(snapshot) {
-            if (!networkManager.isHost) {
+            if (networkManager.isHost) return
+            root.applyingRemoteWorldUpdate = true
                 if (snapshot.openDoors) {
-                    for (var od = 0; od < snapshot.openDoors.length; ++od) {
-                        var door = levelManager.doorAt(snapshot.openDoors[od])
-                        if (door && !door.isOpen) door.open()
+                    var dCount = levelManager.doorCount()
+                    for (var d = 0; d < dCount; ++d) {
+                        var shouldBeOpen = (snapshot.openDoors.indexOf(d) !== -1)
+                        levelManager.reconcileDoorState(d, shouldBeOpen)
                     }
                 }
                 if (snapshot.collectedPickups) {
@@ -165,10 +292,26 @@ Window {
                         if (pItem && !pItem.isCollected) pItem.setCollected(true)
                     }
                 }
+                if (snapshot.consumedAmmoTiles) {
+                    for (var ca = 0; ca < snapshot.consumedAmmoTiles.length; ++ca) {
+                        levelManager.markAmmoTileConsumed(snapshot.consumedAmmoTiles[ca])
+                    }
+                }
+                if (snapshot.consumedShotgunAmmo) {
+                    for (var csa = 0; csa < snapshot.consumedShotgunAmmo.length; ++csa) {
+                        levelManager.markShotgunAmmoConsumed(snapshot.consumedShotgunAmmo[csa])
+                    }
+                }
+                if (snapshot.heavyWeaponCollected !== undefined && snapshot.heavyWeaponCollected) {
+                    levelManager.setHeavyWeaponCollected(true)
+                }
+                if (snapshot.shotgunCollected !== undefined && snapshot.shotgunCollected) {
+                    levelManager.setShotgunCollected(true)
+                }
                 if (snapshot.collectedKeys !== undefined) {
                     for (var k = 0; k < 4; ++k) {
                         if ((snapshot.collectedKeys & (1 << k)) && !(levelManager.collectedKeysMask & (1 << k))) {
-                            levelManager.collectKey(k)
+                            levelManager.collectKeyRemote(k)
                         }
                     }
                 }
@@ -181,18 +324,20 @@ Window {
                         else if (vId === 4) puzzleManager.setCoolantSolved(true)
                     }
                 }
-                if (snapshot.destroyedTargets) {
-                    for (var dt = 0; dt < snapshot.destroyedTargets.length; ++dt) {
-                        levelManager.destroyRelay(snapshot.destroyedTargets[dt])
-                    }
-                }
-                if (snapshot.laserCageActive !== undefined) {
+                var relaysArr = snapshot.destroyedRelays ? snapshot.destroyedRelays : snapshot.destroyedTargets
+                if (relaysArr) {
+                    var cageAct = (snapshot.laserCageActive !== undefined) ? snapshot.laserCageActive : levelManager.laserCageActive
+                    levelManager.reconcileRelays(relaysArr, cageAct)
+                } else if (snapshot.laserCageActive !== undefined) {
                     levelManager.setLaserCageActive(snapshot.laserCageActive)
+                }
+                if (snapshot.overrideCodeSolved !== undefined && snapshot.overrideCodeSolved && !levelManager.overrideCodeSolved) {
+                    levelManager.setOverrideCodeSolved(true)
                 }
                 if (snapshot.missionTimeRemaining !== undefined) {
                     gameManager.setTimeRemaining(snapshot.missionTimeRemaining)
                 }
-            }
+                root.applyingRemoteWorldUpdate = false
         }
         onRemoteReviveProgress: function(reviverId, targetId, progress) {
             if (targetId === networkManager.localPlayerId) {
@@ -273,14 +418,28 @@ Window {
             root.hitNotificationColor = "#00e5ff"
             hitNotificationTimer.restart()
             playSound("pickup")
-            if (networkManager && networkManager.isMultiplayer) {
+            if (!root.applyingRemoteWorldUpdate && networkManager && networkManager.isMultiplayer) {
                 networkManager.sendKeyCollected(keyIndex, keyName)
                 networkManager.sendWorldEvent("key", keyIndex, 1)
+                networkManager.sendPickupTaken("key", keyIndex)
             }
         }
         onRelayDestroyed: function(index) {
-            if (networkManager && networkManager.isMultiplayer) {
+            if (!root.applyingRemoteWorldUpdate && networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Relay destroyed index=" + index)
                 networkManager.sendWorldEvent("target", index, 1)
+            }
+        }
+        onOverrideCodeSolvedChanged: {
+            if (levelManager.overrideCodeSolved && !root.applyingRemoteWorldUpdate && networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Exit override code solved")
+                networkManager.sendWorldEvent("override_code", 1, 1)
+            }
+        }
+        onAmmoTileKeyCollected: function(tileKey) {
+            if (!root.applyingRemoteWorldUpdate && networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Ammo tile collected key=" + tileKey)
+                networkManager.sendPickupTaken("ammo", tileKey)
             }
         }
     }
@@ -332,6 +491,7 @@ Window {
     Player {
         id: player
         world: gameWorld
+        onCurrentWeaponIndexChanged: root.cancelAllWeaponReloads()
         onDied: {
             if (networkManager && networkManager.isMultiplayer) {
                 var livingCount = 0
@@ -342,7 +502,6 @@ Window {
                 if (livingCount > 0) {
                     root.playerIsDowned = true
                     root.bleedoutTimer = 30.0
-                    player.isDead = false
                     player.healthSystem.setHealth(1)
                     inputHandler.syncMovement()
                     root.hitNotificationText = "CRITICAL INJURY — YOU ARE DOWNED! HOLD OUT FOR SQUAD REVIVE"
@@ -374,6 +533,11 @@ Window {
             muzzleFlash.visible = true
             flashTimer.restart()
         }
+        onReloadingChanged: {
+            if (isReloading && isAiming) {
+                toggleAim()
+            }
+        }
         onReloaded: playSound("reload")
         onShotFired: function(hitPoint, hitType) {
             animationManager.spawnTracer(player.cameraPosition, hitPoint, 0)
@@ -401,7 +565,11 @@ Window {
         }
         onEnemyHit: function(enemy, isHeadshot, damage) {
             if (!enemy) return
+            if (networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Weapon hit enemy id=" + enemyManager.indexOfEnemy(enemy) + " dmg=" + damage + " hpNow=" + enemy.health)
+            }
             var typeStr = (enemy.enemyType === Enemy.Drone) ? "DRONE" : "SENTINEL"
+            var isClientOnly = (networkManager && networkManager.isMultiplayer && !networkManager.isHost)
             if (enemy.isDead) {
                 var score = enemy.scoreValue
                 gameManager.addScore(score)
@@ -412,8 +580,9 @@ Window {
                 }
                 root.hitNotificationColor = "#2ecc71"
             } else {
+                var shownHp = isClientOnly ? Math.max(0, enemy.health - damage) : enemy.health
                 var hitLabel = isHeadshot ? "HEADSHOT!" : "BODY HIT"
-                root.hitNotificationText = typeStr + " " + hitLabel + " (-" + damage + " HP) [" + enemy.health + "/" + enemy.maxHealth + " HP]"
+                root.hitNotificationText = typeStr + " " + hitLabel + " (-" + damage + " HP) [" + shownHp + "/" + enemy.maxHealth + " HP]"
                 root.hitNotificationColor = isHeadshot ? "#e74c3c" : "#f39c12"
             }
             hitNotificationTimer.restart()
@@ -461,7 +630,11 @@ Window {
         }
         onEnemyHit: function(enemy, isHeadshot, damage) {
             if (!enemy) return
+            if (networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Weapon hit enemy id=" + enemyManager.indexOfEnemy(enemy) + " dmg=" + damage + " hpNow=" + enemy.health)
+            }
             var typeStr = (enemy.enemyType === Enemy.Drone) ? "DRONE" : "SENTINEL"
+            var isClientOnly = (networkManager && networkManager.isMultiplayer && !networkManager.isHost)
             if (enemy.isDead) {
                 var score = enemy.scoreValue
                 gameManager.addScore(score)
@@ -472,8 +645,9 @@ Window {
                 }
                 root.hitNotificationColor = "#2ecc71"
             } else {
+                var shownHp = isClientOnly ? Math.max(0, enemy.health - damage) : enemy.health
                 var hitLabel = isHeadshot ? "PLASMA HEADSHOT!" : "PLASMA HIT"
-                root.hitNotificationText = typeStr + " " + hitLabel + " (-" + damage + " HP) [" + enemy.health + "/" + enemy.maxHealth + " HP]"
+                root.hitNotificationText = typeStr + " " + hitLabel + " (-" + damage + " HP) [" + shownHp + "/" + enemy.maxHealth + " HP]"
                 root.hitNotificationColor = "#00e5ff"
             }
             hitNotificationTimer.restart()
@@ -486,7 +660,67 @@ Window {
         }
     }
 
-    readonly property var activeWeapon: (player.currentWeaponIndex === 0) ? sniperWeapon : heavyWeapon
+    Shotgun {
+        id: shotgunWeapon
+        onFired: {
+            playSound("gunshot")
+            shotgunRecoilAnim.restart()
+            shotgunMuzzleFlash.visible = true
+            shotgunFlashTimer.restart()
+        }
+        onReloadingChanged: {
+            if (isReloading && isAiming) {
+                toggleAim()
+            }
+        }
+        onReloaded: playSound("reload")
+        onShotFired: function(hitPoint, hitType) {
+            animationManager.spawnTracer(player.cameraPosition, hitPoint, 0)
+            if (networkManager && networkManager.isMultiplayer) {
+                networkManager.sendShootEvent(player.cameraPosition, hitPoint, 2)
+            }
+            if (hitType === Shotgun.EnemyHead || hitType === Shotgun.EnemyBody) {
+                animationManager.spawnSparks(hitPoint, Qt.vector3d(0, 1, 0), 1)
+            } else if (hitType === Shotgun.CoolingVent) {
+                animationManager.spawnSparks(hitPoint, Qt.vector3d(0, 1, 0), 2)
+            } else {
+                animationManager.spawnSparks(hitPoint, Qt.vector3d(0, 1, 0), 0)
+            }
+        }
+        onTargetHit: function(hitPoint, hitType) {
+            playSound("enemy_hit")
+            root.hitNotificationText = "DEVASTATING BLAST! (+220 DMG)"
+            root.hitNotificationColor = "#ff5722"
+            hitNotificationTimer.restart()
+        }
+        onEnemyHit: function(enemy, isHeadshot, damage) {
+            if (!enemy) return
+            if (networkManager && networkManager.isMultiplayer) {
+                console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Weapon hit enemy id=" + enemyManager.indexOfEnemy(enemy) + " dmg=" + damage + " hpNow=" + enemy.health)
+            }
+            var typeStr = (enemy.enemyType === Enemy.Drone) ? "DRONE" : "SENTINEL"
+            var isClientOnly = (networkManager && networkManager.isMultiplayer && !networkManager.isHost)
+            if (enemy.isDead) {
+                var score = enemy.scoreValue
+                gameManager.addScore(score)
+                root.hitNotificationText = typeStr + " OBLITERATED! (+" + score + " PTS)"
+                root.hitNotificationColor = "#2ecc71"
+            } else {
+                var shownHp = isClientOnly ? Math.max(0, enemy.health - damage) : enemy.health
+                root.hitNotificationText = typeStr + " BLASTED (-" + damage + " HP) [" + shownHp + "/" + enemy.maxHealth + " HP]"
+                root.hitNotificationColor = "#ff5722"
+            }
+            hitNotificationTimer.restart()
+        }
+        onVentHit: function(vent, damage) {
+            playSound("enemy_hit")
+            root.hitNotificationText = "HEAVY BLAST VENT #" + (vent.ventIndex + 1) + " HIT (-" + damage + " HP)"
+            root.hitNotificationColor = "#ff5722"
+            hitNotificationTimer.restart()
+        }
+    }
+
+    readonly property var activeWeapon: (player.currentWeaponIndex === 0) ? sniperWeapon : ((player.currentWeaponIndex === 1) ? heavyWeapon : shotgunWeapon)
 
     // ==================== BOSS ARENA & COOLING VENTS (Stage V7) ====================
     BossArena {
@@ -516,19 +750,43 @@ Window {
     // ==================== ENEMY MANAGER (Stage V4) ====================
     EnemyManager {
         id: enemyManager
+        isAuthoritative: !networkManager || !networkManager.isMultiplayer || networkManager.isHost
         onEnemyShotFired: {
             playSound("enemy_gunshot")
         }
         onEnemyBulletFired: function(from, targetPos, didHit) {
             animationManager.spawnTracer(from, targetPos, 2)
         }
-        onEnemyDamaged: function(index, damage, isHeadshot) {
+        onEnemyBulletFiredWithId: function(enemyId, from, targetPos, didHit) {
+            if (networkManager && networkManager.isMultiplayer && networkManager.isHost) {
+                networkManager.broadcastEnemyShoot(enemyId, from.x, from.y, from.z, targetPos.x, targetPos.y, targetPos.z, didHit)
+            }
+        }
+        onRemotePlayerAttacked: function(targetPlayerId, damage, sourceX, sourceZ) {
+            if (networkManager && networkManager.isMultiplayer && networkManager.isHost) {
+                console.log("[MP-HOST] Sending player_damaged to P" + targetPlayerId + " dmg=" + damage)
+                networkManager.sendPlayerDamaged(targetPlayerId, damage, sourceX, sourceZ)
+            }
+        }
+        onClientEnemyHit: function(index, damage, isHeadshot) {
             if (networkManager && networkManager.isMultiplayer && !networkManager.isHost) {
-                networkManager.sendEnemyDamage(index, damage)
+                console.log("[MP-CLIENT] Sending enemy_hit id=" + index + " dmg=" + damage + " hs=" + isHeadshot)
+                networkManager.sendEnemyHit(index, damage, isHeadshot)
+            }
+        }
+        onEnemyDamaged: function(index, damage, isHeadshot) {
+            if (networkManager && networkManager.isMultiplayer) {
+                if (networkManager.isHost) {
+                    console.log("[MP-HOST] Authoritative enemy damaged id=" + index + " dmg=" + damage + " -> broadcasting")
+                    root.broadcastEnemiesNow()
+                } else {
+                    networkManager.sendEnemyHit(index, damage, isHeadshot)
+                }
             }
         }
         Component.onCompleted: {
             setWorld(gameWorld)
+            setNetworkManager(networkManager)
         }
     }
 
@@ -639,11 +897,14 @@ Window {
         // Save persistent player stats across level transitions
         var savedHealth = 100
         var savedHasHeavy = false
+        var savedHasShotgun = false
         var savedCurrentWeapon = 0
         var savedSniperAmmo = 5
         var savedSniperReserve = 20
         var savedHeavyAmmo = 30
         var savedHeavyReserve = 90
+        var savedShotgunAmmo = 1
+        var savedShotgunReserve = 6
         var savedFood = 0
         var savedBandages = 0
         var savedMedkits = 0
@@ -652,11 +913,14 @@ Window {
             gameManager.saveLevelEntryTime()
             savedHealth = (player.healthSystem) ? player.healthSystem.health : player.health
             savedHasHeavy = player.hasHeavyWeapon
+            savedHasShotgun = player.hasShotgun
             savedCurrentWeapon = player.currentWeaponIndex
             savedSniperAmmo = sniperWeapon.ammo
             savedSniperReserve = sniperWeapon.reserveAmmo
             savedHeavyAmmo = heavyWeapon.ammo
             savedHeavyReserve = heavyWeapon.reserveAmmo
+            savedShotgunAmmo = shotgunWeapon.ammo
+            savedShotgunReserve = shotgunWeapon.reserveAmmo
             if (player.inventory) {
                 savedFood = player.inventory.foodPacks
                 savedBandages = player.inventory.bandages
@@ -667,6 +931,7 @@ Window {
         bossArena.reset()
         levelManager.loadLevel(lvl, true)
         animationManager.clearAll()
+        root.cancelAllWeaponReloads()
         player.reset()
         player.position = levelManager.spawnPosition
         player.setPosition(levelManager.spawnPosition)
@@ -681,6 +946,8 @@ Window {
             }
             player.hasHeavyWeapon = savedHasHeavy
             player.setHasHeavyWeapon(savedHasHeavy)
+            player.hasShotgun = savedHasShotgun
+            player.setHasShotgun(savedHasShotgun)
             player.currentWeaponIndex = savedCurrentWeapon
             player.setCurrentWeaponIndex(savedCurrentWeapon)
             if (player.inventory) {
@@ -693,6 +960,10 @@ Window {
             if (savedHasHeavy) {
                 heavyWeapon.setAmmo(savedHeavyAmmo)
                 heavyWeapon.setReserveAmmo(savedHeavyReserve)
+            }
+            if (savedHasShotgun) {
+                shotgunWeapon.setAmmo(savedShotgunAmmo)
+                shotgunWeapon.setReserveAmmo(savedShotgunReserve)
             }
         } else {
             // Fresh start / Restart: Weapon ammo & difficulty tuning
@@ -717,6 +988,9 @@ Window {
                 player.hasHeavyWeapon = false
                 player.setHasHeavyWeapon(false)
             }
+            player.hasShotgun = false
+            player.setHasShotgun(false)
+            shotgunWeapon.resetAmmo()
         }
 
         // Medical Pickups placement for all 3 levels
@@ -810,6 +1084,13 @@ Window {
         }
         root.enemySpawnCountdown = 2.0
         root.enemiesSpawnedForLevel = false
+
+        if (lvl >= 1 && lvl <= 3) {
+            root.showingLevelBriefing = true
+            levelBriefingOverlay.startForLevel(lvl)
+        } else {
+            root.showingLevelBriefing = false
+        }
     }
 
     function startNewCampaign(startLvl) {
@@ -830,9 +1111,14 @@ Window {
         }
         setupLevel(lvl, false)
         gameManager.restartCurrentLevel()
-        audioManager.playAmbient(lvl)
-        root.mouseLookActive = true
-        inputHandler.forceActiveFocus()
+        if (root.showingLevelBriefing) {
+            root.mouseLookActive = false
+            levelBriefingOverlay.forceActiveFocus()
+        } else {
+            audioManager.playAmbient(lvl)
+            root.mouseLookActive = true
+            inputHandler.forceActiveFocus()
+        }
     }
 
     function startCampaign() {
@@ -887,7 +1173,6 @@ Window {
     function advanceToNextLevel() {
         if (networkManager && networkManager.isMultiplayer) {
             if (player.isDead || root.playerIsDowned) {
-                player.isDead = false
                 root.playerIsDowned = false
                 player.healthSystem.setHealth(75)
             }
@@ -929,31 +1214,45 @@ Window {
         return (id >= 0 && id < list.length) ? list[id] : null
     }
 
+    function broadcastEnemiesNow() {
+        if (!networkManager || !networkManager.isMultiplayer || !networkManager.isHost || !gameManager.isPlaying) return
+        var list = []
+        var count = enemyManager.poolSize()
+        for (var i = 0; i < count; ++i) {
+            var e = enemyManager.enemyAt(i)
+            if (e && e.isActive) {
+                list.push({
+                    "id": i,
+                    "type": (e.enemyType === Enemy.Drone ? 0 : 1),
+                    "x": Math.round(e.position.x * 10) / 10,
+                    "y": Math.round(e.position.y * 10) / 10,
+                    "z": Math.round(e.position.z * 10) / 10,
+                    "yaw": Math.round(e.rotationY * 10) / 10,
+                    "hp": e.health,
+                    "isDead": e.isDead,
+                    "state": e.state,
+                    "canShoot": e.canShoot,
+                    "isShooting": e.isShooting
+                })
+            }
+        }
+        networkManager.broadcastEnemiesSync(list)
+    }
+
+    function sendPickupBroadcast(category, pickupId) {
+        if (networkManager && networkManager.isMultiplayer) {
+            console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Pickup collected category=" + category + " id=" + pickupId)
+            networkManager.sendPickupTaken(category, pickupId)
+            networkManager.sendWorldEvent(category, pickupId, 1)
+        }
+    }
+
     Timer {
         id: hostEnemySyncTimer
         interval: 50 // 20 Hz
         running: networkManager && networkManager.isMultiplayer && networkManager.isHost && gameManager.isPlaying
         repeat: true
-        onTriggered: {
-            var list = []
-            var count = enemyManager.poolSize()
-            for (var i = 0; i < count; ++i) {
-                var e = enemyManager.enemyAt(i)
-                if (e && e.isActive) {
-                    list.push({
-                        "id": i,
-                        "type": (e.enemyType === Enemy.Drone ? 0 : 1),
-                        "x": Math.round(e.position.x * 10) / 10,
-                        "y": Math.round(e.position.y * 10) / 10,
-                        "z": Math.round(e.position.z * 10) / 10,
-                        "yaw": Math.round(e.rotationY * 10) / 10,
-                        "hp": e.health,
-                        "isDead": e.isDead
-                    })
-                }
-            }
-            networkManager.broadcastEnemiesSync(list)
-        }
+        onTriggered: root.broadcastEnemiesNow()
     }
 
     Timer {
@@ -966,7 +1265,7 @@ Window {
             var dCount = levelManager.doorCount()
             for (var d = 0; d < dCount; ++d) {
                 var door = levelManager.doorAt(d)
-                if (door && door.isOpen) openDoors.push(d)
+                if (door && (door.isOpen || door.isOpening)) openDoors.push(d)
             }
 
             var pList = allPickupsList()
@@ -987,13 +1286,23 @@ Window {
                 if (relays[r].destroyed) destroyedTargets.push(r)
             }
 
+            var disabledCages = levelManager.laserCageActive ? [] : [0]
+
             var snapshot = {
                 "openDoors": openDoors,
                 "collectedPickups": collectedPickups,
+                "consumedAmmoTiles": levelManager.consumedAmmoTiles(),
+                "consumedShotgunAmmo": levelManager.consumedShotgunAmmoList(),
+                "heavyWeaponCollected": levelManager.heavyWeaponCollected,
+                "shotgunCollected": levelManager.shotgunCollected,
                 "collectedKeys": levelManager.collectedKeysMask,
                 "openVaults": openVaults,
                 "destroyedTargets": destroyedTargets,
+                "destroyedRelays": destroyedTargets,
                 "laserCageActive": levelManager.laserCageActive,
+                "disabledCages": disabledCages,
+                "overrideCodeSolved": levelManager.overrideCodeSolved,
+                "hostilesRemaining": enemyManager.activeCount,
                 "missionTimeRemaining": Math.round(gameManager.timeRemaining)
             }
             networkManager.broadcastWorldSnapshot(snapshot)
@@ -1004,6 +1313,7 @@ Window {
     property string hitNotificationText: ""
     property color hitNotificationColor: "#ffffff"
     property bool showingPrologue: true
+    property bool showingLevelBriefing: false
     property bool showingTeamSelect: false
     property real enemySpawnCountdown: 2.0
     property bool enemiesSpawnedForLevel: false
@@ -1021,6 +1331,12 @@ Window {
     }
 
     Timer {
+        id: shotgunFlashTimer
+        interval: 70
+        onTriggered: shotgunMuzzleFlash.visible = false
+    }
+
+    Timer {
         id: hitNotificationTimer
         interval: 1800
         onTriggered: root.hitNotificationText = ""
@@ -1031,12 +1347,12 @@ Window {
     property int fpsFrameCount: 0
     property real frameCameraYaw: 0.0
 
-    // ==================== ENVIRONMENTAL HAZARD: GAS LEAK ====================
-    readonly property bool gasLeakActive: levelManager ? levelManager.gasLeakActive : false
-    readonly property string gasLeakSectorName: levelManager ? levelManager.gasLeakRoomName : ""
-    readonly property real gasLeakRemainingSeconds: levelManager ? levelManager.gasLeakTimeRemaining : 0.0
-    readonly property int gasLeakRepairStage: levelManager ? levelManager.gasLeakRepairStage : 0
-    readonly property int gasLeakSector: 1
+    // ==================== ENVIRONMENTAL HAZARD: GAS LEAK (PERMANENTLY DISABLED) ====================
+    readonly property bool gasLeakActive: false
+    readonly property string gasLeakSectorName: ""
+    readonly property real gasLeakRemainingSeconds: 0.0
+    readonly property int gasLeakRepairStage: 3
+    readonly property int gasLeakSector: 0
     property bool playerInGasZone: false
 
     Connections {
@@ -1111,6 +1427,17 @@ Window {
         onTriggered: {
             root.frameCameraYaw = mainCamera.eulerRotation.y
 
+            if (root.showingLevelBriefing) {
+                inputHandler.moveForward = false
+                inputHandler.moveBackward = false
+                inputHandler.moveLeft = false
+                inputHandler.moveRight = false
+                inputHandler.syncMovement()
+                if (!networkManager || !networkManager.isMultiplayer) {
+                    return
+                }
+            }
+
             // Invulnerability countdown
             if (root.playerInvulnerableTimer > 0) {
                 root.playerInvulnerableTimer -= frameTime
@@ -1122,7 +1449,6 @@ Window {
                 inputHandler.syncMovement()
                 if (root.bleedoutTimer <= 0) {
                     root.playerIsDowned = false
-                    player.isDead = true
                     player.healthSystem.setHealth(0)
                     playSound("death")
                     var remainingLiving = 0
@@ -1181,7 +1507,7 @@ Window {
                 for (var spi = 0; spi < remSpectate.length; ++spi) {
                     if (!remSpectate[spi].isDead && !remSpectate[spi].isDowned) {
                         root.spectatorCameraPos = Qt.vector3d(remSpectate[spi].x, remSpectate[spi].y + 70, remSpectate[spi].z)
-                        root.spectatorCameraRot = Qt.vector3d(remSpectate[spi].pitch, remSpectate[spi].yaw, 0)
+                        root.spectatorCameraRot = Qt.vector3d(remSpectate[spi].pitch, -remSpectate[spi].yaw, 0)
                         break
                     }
                 }
@@ -1208,12 +1534,27 @@ Window {
             player.update(frameTime)
             sniperWeapon.update(frameTime)
             heavyWeapon.update(frameTime)
+            shotgunWeapon.update(frameTime)
             gameWorld.door.update(frameTime)
             levelManager.updateGasEmergency(frameTime, player)
             if (levelManager.currentLevel === 1) {
-                if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+                if (!networkManager || !networkManager.isMultiplayer) {
                     levelManager.updateSensors(frameTime, player.position, player.isSprinting, enemyManager)
                     levelManager.checkStorageAmbush(player.position, enemyManager)
+                } else if (networkManager.isHost) {
+                    if (!player.isDead && !root.playerIsDowned) {
+                        levelManager.updateSensors(frameTime, player.position, player.isSprinting, enemyManager)
+                        levelManager.checkStorageAmbush(player.position, enemyManager)
+                    }
+                    var rpList = networkManager.remotePlayers
+                    for (var rpi = 0; rpi < rpList.length; ++rpi) {
+                        var rp = rpList[rpi]
+                        if (rp && !rp.isDead && !rp.isDowned) {
+                            var rpPos = Qt.vector3d(rp.x, rp.y, rp.z)
+                            levelManager.updateSensors(frameTime, rpPos, false, enemyManager)
+                            levelManager.checkStorageAmbush(rpPos, enemyManager)
+                        }
+                    }
                 }
             }
             levelManager.updateKeys(frameTime, player.position, !player.isDead && !root.playerIsDowned)
@@ -1240,7 +1581,7 @@ Window {
                     player.yaw,
                     player.pitch,
                     player.isMoving,
-                    (muzzleFlash.visible || heavyMuzzleFlash.visible),
+                    (muzzleFlash.visible || heavyMuzzleFlash.visible || (shotgunMuzzleFlash && shotgunMuzzleFlash.visible)),
                     player.isCrouching,
                     player.isDead,
                     (player.healthSystem ? player.healthSystem.health : player.health),
@@ -1274,10 +1615,13 @@ Window {
                 }
             }
 
-            // Update enemies: Host runs authoritative AI, Clients update nearest enemy info for radar
-            if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
+            // Update enemies: Single-player uses standard AI, Host runs multi-target authoritative AI, Clients interpolate
+            if (!networkManager || !networkManager.isMultiplayer) {
                 enemyManager.updateAll(frameTime, player.position, player, gameManager)
+            } else if (networkManager.isHost) {
+                enemyManager.updateAllMultiplayer(frameTime, player.position, player, gameManager, root.playerIsDowned)
             } else {
+                enemyManager.updateRemoteEnemies(frameTime, player.position)
                 enemyManager.updateNearestEnemy(player.position)
             }
 
@@ -1350,7 +1694,7 @@ Window {
             // Health & Item Pickups Collection
             if (!pickupFood.isCollected && pickupFood.checkCollection(player.position)) {
                 player.inventory.addItem(pickupFood.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 0, 1)
+                root.sendPickupBroadcast("pickup", 0)
                 root.hitNotificationText = "COLLECTED FOOD PACK (+20 HP) [PRESS 1]"
                 root.hitNotificationColor = "#2ecc71"
                 hitNotificationTimer.restart()
@@ -1358,7 +1702,7 @@ Window {
             }
             if (!pickupBandage.isCollected && pickupBandage.checkCollection(player.position)) {
                 player.inventory.addItem(pickupBandage.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 1, 1)
+                root.sendPickupBroadcast("pickup", 1)
                 root.hitNotificationText = "COLLECTED BANDAGE (+30 HP) [PRESS 2]"
                 root.hitNotificationColor = "#3498db"
                 hitNotificationTimer.restart()
@@ -1366,7 +1710,7 @@ Window {
             }
             if (!pickupMedkit.isCollected && pickupMedkit.checkCollection(player.position)) {
                 player.inventory.addItem(pickupMedkit.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 2, 1)
+                root.sendPickupBroadcast("pickup", 2)
                 root.hitNotificationText = "COLLECTED MEDKIT (+50 HP) [PRESS 3]"
                 root.hitNotificationColor = "#e74c3c"
                 hitNotificationTimer.restart()
@@ -1374,7 +1718,7 @@ Window {
             }
             if (!pickupExtraBandage.isCollected && pickupExtraBandage.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraBandage.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 3, 1)
+                root.sendPickupBroadcast("pickup", 3)
                 root.hitNotificationText = "COLLECTED BANDAGE (+30 HP) [PRESS 2]"
                 root.hitNotificationColor = "#3498db"
                 hitNotificationTimer.restart()
@@ -1382,7 +1726,7 @@ Window {
             }
             if (!pickupExtraFood.isCollected && pickupExtraFood.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraFood.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 4, 1)
+                root.sendPickupBroadcast("pickup", 4)
                 root.hitNotificationText = "COLLECTED FOOD PACK (+20 HP) [PRESS 1]"
                 root.hitNotificationColor = "#2ecc71"
                 hitNotificationTimer.restart()
@@ -1390,7 +1734,7 @@ Window {
             }
             if (!pickupExtraMedkit.isCollected && pickupExtraMedkit.checkCollection(player.position)) {
                 player.inventory.addItem(pickupExtraMedkit.itemType, 1)
-                if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 5, 1)
+                root.sendPickupBroadcast("pickup", 5)
                 root.hitNotificationText = "COLLECTED MEDKIT (+50 HP) [PRESS 3]"
                 root.hitNotificationColor = "#e74c3c"
                 hitNotificationTimer.restart()
@@ -1405,7 +1749,7 @@ Window {
                     pItem.update(frameTime)
                     if (!pItem.isCollected && pItem.checkCollection(player.position)) {
                         player.inventory.addItem(pItem.itemType, 1)
-                        if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 6 + pi, 1)
+                        root.sendPickupBroadcast("pickup", 6 + pi)
                         var pName = (pItem.itemType === Inventory.FoodPack) ? "FOOD PACK (+20 HP) [PRESS 1]"
                                   : ((pItem.itemType === Inventory.Bandage) ? "BANDAGE (+30 HP) [PRESS 2]"
                                   : "MEDKIT (+50 HP) [PRESS 3]")
@@ -1427,7 +1771,7 @@ Window {
                     l3Item.update(frameTime)
                     if (!l3Item.isCollected && l3Item.checkCollection(player.position)) {
                         player.inventory.addItem(l3Item.itemType, 1)
-                        if (networkManager && networkManager.isMultiplayer) networkManager.sendWorldEvent("pickup", 22 + l3i, 1)
+                        root.sendPickupBroadcast("pickup", 22 + l3i)
                         var l3Name = (l3Item.itemType === Inventory.FoodPack) ? "FOOD PACK (+20 HP) [PRESS 1]"
                                    : ((l3Item.itemType === Inventory.Bandage) ? "BANDAGE (+30 HP) [PRESS 2]"
                                    : "MEDKIT (+50 HP) [PRESS 3]")
@@ -1444,8 +1788,30 @@ Window {
             // Tile 7: Heavy Weapon (Plasma Repeater) Collection
             if (levelManager.consumeHeavyWeaponTile(player.position.x, player.position.z)) {
                 player.giveHeavyWeapon()
+                root.sendPickupBroadcast("heavy_weapon", 0)
                 root.hitNotificationText = "ACQUIRED: PLASMA REPEATER! [PRESS Q TO SWITCH]"
                 root.hitNotificationColor = "#00e5ff"
+                hitNotificationTimer.restart()
+                playSound("pickup")
+            }
+
+            // Shotgun Pickup Collection (Level 2)
+            if (levelManager.consumeShotgunTile(player.position.x, player.position.z)) {
+                player.giveShotgun()
+                root.sendPickupBroadcast("shotgun", 0)
+                root.hitNotificationText = "ACQUIRED: TACTICAL SHOTGUN! [1 SHELL / HIGH DAMAGE]"
+                root.hitNotificationColor = "#ff5722"
+                hitNotificationTimer.restart()
+                playSound("pickup")
+            }
+
+            // Shotgun Ammo Pickup Collection (Level 2 Cartridges)
+            var shotgunCartridgeIdx = levelManager.consumeShotgunAmmoTile(player.position.x, player.position.z)
+            if (shotgunCartridgeIdx >= 0) {
+                shotgunWeapon.addReserveAmmo(4)
+                root.sendPickupBroadcast("shotgun_ammo", shotgunCartridgeIdx)
+                root.hitNotificationText = "COLLECTED SHOTGUN CARTRIDGES (+4 SHELLS)"
+                root.hitNotificationColor = "#ffd700"
                 hitNotificationTimer.restart()
                 playSound("pickup")
             }
@@ -1467,7 +1833,18 @@ Window {
 
             // Level 1 Loading Bay Encounter Trigger - Host authoritative
             if (!networkManager || !networkManager.isMultiplayer || networkManager.isHost) {
-                if (levelManager.isInLoadingBay(player.position.x, player.position.z)) {
+                var someoneInLoadingBay = (!player.isDead && !root.playerIsDowned && levelManager.isInLoadingBay(player.position.x, player.position.z))
+                if (!someoneInLoadingBay && networkManager && networkManager.isMultiplayer && networkManager.isHost) {
+                    var lbPlayers = networkManager.remotePlayers
+                    for (var lbi = 0; lbi < lbPlayers.length; ++lbi) {
+                        var lbp = lbPlayers[lbi]
+                        if (lbp && !lbp.isDead && !lbp.isDowned && levelManager.isInLoadingBay(lbp.x, lbp.z)) {
+                            someoneInLoadingBay = true
+                            break
+                        }
+                    }
+                }
+                if (someoneInLoadingBay) {
                     if (levelManager.triggerLoadingBay()) {
                         root.hitNotificationText = "ALERT: LOADING BAY BREACHED! ENEMY DRONE WAVE INCOMING!"
                         root.hitNotificationColor = "#e74c3c"
@@ -1566,14 +1943,86 @@ Window {
                     NumberAnimation { target: weaponHolder; property: "position.z"; to: -38; duration: 250; easing.type: Easing.OutCubic }
                 }
 
+                // ==================== PROCEDURAL AK-47 RELOAD ANIMATION (~2.0s) ====================
                 SequentialAnimation {
-                    id: reloadAnim
+                    id: akReloadAnim
                     running: sniperWeapon.isReloading
-                    loops: Animation.Infinite
-                    NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 15; duration: 350; easing.type: Easing.OutQuad }
-                    NumberAnimation { target: weaponHolder; property: "position.y"; to: -20; duration: 350; easing.type: Easing.OutQuad }
-                    NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 0; duration: 350; easing.type: Easing.InOutQuad }
-                    NumberAnimation { target: weaponHolder; property: "position.y"; to: -14; duration: 350; easing.type: Easing.OutQuad }
+                    loops: 1
+
+                    // Phase 1 — Cant & Rock-Out Mag (0.0s – 0.45s = 450 ms)
+                    ParallelAnimation {
+                        // Tilt the rifle inward so the magazine well is clearly visible
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.z"; to: 25; duration: 450; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 12; duration: 450; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: weaponHolder; property: "position.y"; to: -16; duration: 450; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: weaponHolder; property: "position.x"; to: 15; duration: 450; easing.type: Easing.OutQuad }
+
+                        // Rotate curved magazine forward (~-22°) and drop downward out of receiver
+                        NumberAnimation { target: rifleMagazineNode; property: "eulerRotation.x"; to: -22; duration: 320; easing.type: Easing.InQuad }
+                        NumberAnimation { target: rifleMagazineNode; property: "position.y"; to: -28; duration: 450; easing.type: Easing.InQuad }
+                        NumberAnimation { target: rifleMagazineNode; property: "opacity"; to: 0.0; duration: 450; easing.type: Easing.InQuad }
+                    }
+
+                    // Phase 2 — Rock-In Fresh Magazine (0.45s – 1.15s = 700 ms)
+                    ScriptAction {
+                        script: {
+                            rifleMagazineNode.position = Qt.vector3d(0, -25, 4);
+                            rifleMagazineNode.eulerRotation = Qt.vector3d(-20, 0, 0);
+                            rifleMagazineNode.opacity = 1.0;
+                        }
+                    }
+                    ParallelAnimation {
+                        // Bring fresh curved magazine up from below, hook into mag well, rock backward into place
+                        NumberAnimation { target: rifleMagazineNode; property: "position.y"; to: 0; duration: 650; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: rifleMagazineNode; property: "position.z"; to: 0; duration: 650; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: rifleMagazineNode; property: "eulerRotation.x"; to: 0; duration: 650; easing.type: Easing.OutBack }
+
+                        // Maintain canted inspection posture
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.z"; to: 22; duration: 650; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 10; duration: 650; easing.type: Easing.InOutQuad }
+                    }
+                    // Subtle upward weapon bump on mag lock-in
+                    SequentialAnimation {
+                        NumberAnimation { target: weaponHolder; property: "position.y"; to: -13.5; duration: 25; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: weaponHolder; property: "position.y"; to: -15.0; duration: 25; easing.type: Easing.InQuad }
+                    }
+
+                    // Phase 3 — Right-Side Charging Handle Rack (1.15s – 1.60s = 450 ms)
+                    ParallelAnimation {
+                        // Tilt rifle slightly left (eulerRotation.z ~ -15) so right-side charging handle is visible
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.z"; to: -15; duration: 220; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 5; duration: 220; easing.type: Easing.InOutQuad }
+                        NumberAnimation { target: weaponHolder; property: "position.y"; to: -15; duration: 220; easing.type: Easing.InOutQuad }
+
+                        // Pull charging handle sharply backward along receiver
+                        NumberAnimation { target: rifleChargingHandleNode; property: "position.z"; to: -10; duration: 220; easing.type: Easing.OutQuad }
+                    }
+                    ParallelAnimation {
+                        // Snap charging handle forward
+                        NumberAnimation { target: rifleChargingHandleNode; property: "position.z"; to: 2.0; duration: 110; easing.type: Easing.InQuad }
+                        // Quick micro-jolt on weapon body
+                        SequentialAnimation {
+                            NumberAnimation { target: weaponHolder; property: "position.z"; to: -41; duration: 55; easing.type: Easing.OutQuad }
+                            NumberAnimation { target: weaponHolder; property: "position.z"; to: -38; duration: 55; easing.type: Easing.InQuad }
+                        }
+                    }
+                    PauseAnimation { duration: 120 }
+                    // Commit ammo at exact moment Phase 3 completes!
+                    ScriptAction {
+                        script: {
+                            sniperWeapon.commitReload();
+                        }
+                    }
+
+                    // Phase 4 — Return to Ready Stance (1.60s – 2.0s = 400 ms)
+                    ParallelAnimation {
+                        NumberAnimation { target: weaponHolder; property: "position.x"; to: 18; duration: 400; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: weaponHolder; property: "position.y"; to: -14; duration: 400; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: weaponHolder; property: "position.z"; to: -38; duration: 400; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.x"; to: 0; duration: 400; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.y"; to: 180; duration: 400; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: weaponHolder; property: "eulerRotation.z"; to: 0; duration: 400; easing.type: Easing.OutCubic }
+                    }
                 }
 
                 // --- AK-47 RECEIVER (Stamped Gunmetal Steel) ---
@@ -1617,21 +2066,29 @@ Window {
                     materials: [ PrincipledMaterial { baseColor: "#6c3515"; roughness: 0.65 } ]
                 }
 
-                // --- AK-47 CURVED BANANA MAGAZINE (Upper Section) ---
-                Model {
-                    source: "#Cube"
-                    scale: Qt.vector3d(0.036, 0.10, 0.07)
-                    position: Qt.vector3d(0, -6.5, 4)
-                    eulerRotation: Qt.vector3d(10, 0, 0)
-                    materials: [ PrincipledMaterial { baseColor: "#1b1d21"; metalness: 0.7; roughness: 0.5 } ]
-                }
-                // --- AK-47 CURVED BANANA MAGAZINE (Lower Curved Section) ---
-                Model {
-                    source: "#Cube"
-                    scale: Qt.vector3d(0.034, 0.09, 0.065)
-                    position: Qt.vector3d(0, -13.2, 7.5)
-                    eulerRotation: Qt.vector3d(22, 0, 0)
-                    materials: [ PrincipledMaterial { baseColor: "#17191d"; metalness: 0.7; roughness: 0.5 } ]
+                // Magazine Sub-Mesh Node (Separated for procedural reload)
+                Node {
+                    id: rifleMagazineNode
+                    position: Qt.vector3d(0, 0, 0)
+                    eulerRotation: Qt.vector3d(0, 0, 0)
+                    opacity: 1.0
+
+                    // --- AK-47 CURVED BANANA MAGAZINE (Upper Section) ---
+                    Model {
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.036, 0.10, 0.07)
+                        position: Qt.vector3d(0, -6.5, 4)
+                        eulerRotation: Qt.vector3d(10, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#1b1d21"; metalness: 0.7; roughness: 0.5 } ]
+                    }
+                    // --- AK-47 CURVED BANANA MAGAZINE (Lower Curved Section) ---
+                    Model {
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.034, 0.09, 0.065)
+                        position: Qt.vector3d(0, -13.2, 7.5)
+                        eulerRotation: Qt.vector3d(22, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#17191d"; metalness: 0.7; roughness: 0.5 } ]
+                    }
                 }
 
                 // --- AK-47 WOODEN LOWER HANDGUARD ---
@@ -1683,11 +2140,15 @@ Window {
                 }
 
                 // --- AK-47 BOLT CARRIER / CHARGING HANDLE ---
-                Model {
-                    source: "#Cube"
-                    scale: Qt.vector3d(0.03, 0.018, 0.028)
+                Node {
+                    id: rifleChargingHandleNode
                     position: Qt.vector3d(-2.8, 1.2, 2.0)
-                    materials: [ PrincipledMaterial { baseColor: "#9aa0a6"; metalness: 0.95; roughness: 0.2 } ]
+
+                    Model {
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.03, 0.018, 0.028)
+                        materials: [ PrincipledMaterial { baseColor: "#9aa0a6"; metalness: 0.95; roughness: 0.2 } ]
+                    }
                 }
 
                 // --- TACTICAL SNIPER SCOPE SYSTEM ---
@@ -1891,6 +2352,260 @@ Window {
                     color: "#00e5ff"
                     brightness: 9.0
                     visible: heavyMuzzleFlash.visible
+                }
+            }
+
+            // 3. 3D Voxel Tactical Breach Shotgun in player hands
+            Node {
+                id: shotgunHolder
+                position: Qt.vector3d(18, -14, -36)
+                eulerRotation: Qt.vector3d(0, 180, 0)
+                visible: player.currentWeaponIndex === 2 && !shotgunWeapon.isAiming
+
+                SequentialAnimation {
+                    id: shotgunRecoilAnim
+                    NumberAnimation { target: shotgunHolder; property: "position.z"; to: -24; duration: 45; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: shotgunHolder; property: "eulerRotation.x"; to: -14; duration: 45; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: shotgunHolder; property: "position.z"; to: -36; duration: 180; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: shotgunHolder; property: "eulerRotation.x"; to: 0; duration: 180; easing.type: Easing.OutQuad }
+                }
+
+                // ==================== PROCEDURAL BREAK-ACTION SHOTGUN RELOAD (~1.6s) ====================
+                SequentialAnimation {
+                    id: shotgunReloadAnim
+                    running: shotgunWeapon.isReloading
+                    loops: 1
+
+                    // Phase 1 — Break Open Barrel (0.0s – 0.35s = 350 ms)
+                    ParallelAnimation {
+                        // Pitch the shotgun slightly down/inward
+                        NumberAnimation { target: shotgunHolder; property: "eulerRotation.x"; to: 16; duration: 350; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: shotgunHolder; property: "eulerRotation.z"; to: -12; duration: 350; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: shotgunHolder; property: "position.y"; to: -18; duration: 350; easing.type: Easing.OutQuad }
+
+                        // Hinge the barrel sub-mesh downward around breech pivot (eulerRotation.x ~ -38°)
+                        NumberAnimation { target: shotgunBarrelAssembly; property: "eulerRotation.x"; to: -38; duration: 350; easing.type: Easing.OutQuad }
+                    }
+
+                    // Phase 2 — Eject Spent Shell (0.35s – 0.65s = 300 ms)
+                    ScriptAction {
+                        script: {
+                            spentShellNode.position = Qt.vector3d(0, 1.0, 13);
+                            spentShellNode.eulerRotation = Qt.vector3d(-38, 0, 0);
+                            spentShellNode.opacity = 1.0;
+                            spentShellNode.visible = true;
+                        }
+                    }
+                    ParallelAnimation {
+                        // Pop spent shell backward and upward out of open breech (z/y arc + fade out)
+                        NumberAnimation { target: spentShellNode; property: "position.z"; to: -12; duration: 300; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: spentShellNode; property: "position.y"; to: 9; duration: 160; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: spentShellNode; property: "eulerRotation.x"; to: -120; duration: 300; easing.type: Easing.Linear }
+                        NumberAnimation { target: spentShellNode; property: "opacity"; to: 0.0; duration: 300; easing.type: Easing.InQuad }
+
+                        // Slight recoil nudge on weapon body
+                        SequentialAnimation {
+                            NumberAnimation { target: shotgunHolder; property: "position.z"; to: -38; duration: 100; easing.type: Easing.OutQuad }
+                            NumberAnimation { target: shotgunHolder; property: "position.z"; to: -36; duration: 200; easing.type: Easing.OutQuad }
+                        }
+                    }
+                    ScriptAction { script: spentShellNode.visible = false; }
+
+                    // Phase 3 — Load Fresh Cartridge (0.65s – 1.15s = 500 ms)
+                    ScriptAction {
+                        script: {
+                            freshCartridgeNode.position = Qt.vector3d(2, 8, -6);
+                            freshCartridgeNode.eulerRotation = Qt.vector3d(-38, 0, 0);
+                            freshCartridgeNode.opacity = 1.0;
+                            freshCartridgeNode.visible = true;
+                        }
+                    }
+                    ParallelAnimation {
+                        // Slide fresh cartridge smoothly forward into open chamber until seated
+                        NumberAnimation { target: freshCartridgeNode; property: "position.x"; to: 0; duration: 500; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: freshCartridgeNode; property: "position.y"; to: 1.0; duration: 500; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: freshCartridgeNode; property: "position.z"; to: 13; duration: 500; easing.type: Easing.OutCubic }
+
+                        // Stabilize weapon posture for chambering
+                        NumberAnimation { target: shotgunHolder; property: "position.y"; to: -17; duration: 500; easing.type: Easing.InOutQuad }
+                    }
+                    // Commit ammo at exact moment Phase 3 completes!
+                    ScriptAction {
+                        script: {
+                            freshCartridgeNode.visible = false;
+                            shotgunWeapon.commitReload();
+                        }
+                    }
+
+                    // Phase 4 — Snap Barrel Shut & Ready (1.15s – 1.60s = 450 ms)
+                    ParallelAnimation {
+                        // Snap barrel sub-mesh sharply back up to 0° (Easing.OutBack)
+                        NumberAnimation { target: shotgunBarrelAssembly; property: "eulerRotation.x"; to: 0; duration: 260; easing.type: Easing.OutBack }
+
+                        // Upward flick of shotgun body and return cleanly to ready stance
+                        SequentialAnimation {
+                            ParallelAnimation {
+                                NumberAnimation { target: shotgunHolder; property: "position.y"; to: -11; duration: 140; easing.type: Easing.OutQuad }
+                                NumberAnimation { target: shotgunHolder; property: "eulerRotation.x"; to: -6; duration: 140; easing.type: Easing.OutQuad }
+                            }
+                            ParallelAnimation {
+                                NumberAnimation { target: shotgunHolder; property: "position.y"; to: -14; duration: 310; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: shotgunHolder; property: "position.z"; to: -36; duration: 310; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: shotgunHolder; property: "position.x"; to: 18; duration: 310; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: shotgunHolder; property: "eulerRotation.x"; to: 0; duration: 310; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: shotgunHolder; property: "eulerRotation.y"; to: 180; duration: 310; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: shotgunHolder; property: "eulerRotation.z"; to: 0; duration: 310; easing.type: Easing.OutCubic }
+                            }
+                        }
+                    }
+                }
+
+                // --- SHOTGUN MAIN RECEIVER (Black Parkerized Steel) ---
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.060, 0.085, 0.32)
+                    materials: [ PrincipledMaterial { baseColor: "#1a1d22"; metalness: 0.85; roughness: 0.35 } ]
+                }
+
+                // --- TACTICAL PISTOL GRIP & REAR STOCK ---
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.045, 0.09, 0.22)
+                    position: Qt.vector3d(0, -2.5, -24)
+                    eulerRotation: Qt.vector3d(-6, 0, 0)
+                    materials: [ PrincipledMaterial { baseColor: "#16181c"; roughness: 0.75 } ]
+                }
+                // Rubberized Recoil Pad
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.048, 0.098, 0.035)
+                    position: Qt.vector3d(0, -3.8, -35)
+                    eulerRotation: Qt.vector3d(-6, 0, 0)
+                    materials: [ PrincipledMaterial { baseColor: "#0d0e10"; roughness: 0.9 } ]
+                }
+                // Ergonomic Combat Grip
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.038, 0.10, 0.055)
+                    position: Qt.vector3d(0, -7.0, -8)
+                    eulerRotation: Qt.vector3d(-18, 0, 0)
+                    materials: [ PrincipledMaterial { baseColor: "#111316"; roughness: 0.85 } ]
+                }
+
+                // --- BREECH FACE & CHAMBER WELL ---
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.052, 0.075, 0.02)
+                    position: Qt.vector3d(0, 0.8, 14)
+                    materials: [ PrincipledMaterial { baseColor: "#22252a"; metalness: 0.9; roughness: 0.3 } ]
+                }
+
+                // --- SPENT SHELL (Ejected backwards in Phase 2) ---
+                Node {
+                    id: spentShellNode
+                    position: Qt.vector3d(0, 1.0, 13)
+                    eulerRotation: Qt.vector3d(0, 0, 0)
+                    visible: false
+                    opacity: 1.0
+
+                    // Red Plastic Hull
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.026, 0.065, 0.026)
+                        position: Qt.vector3d(0, 0, 3)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#a93226"; roughness: 0.5 } ]
+                    }
+                    // Brass Rim Base
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.028, 0.022, 0.028)
+                        position: Qt.vector3d(0, 0, -1)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#b7950b"; metalness: 0.85; roughness: 0.35 } ]
+                    }
+                }
+
+                // --- FRESH CARTRIDGE (Loaded forward into chamber in Phase 3) ---
+                Node {
+                    id: freshCartridgeNode
+                    position: Qt.vector3d(2, 8, -6)
+                    eulerRotation: Qt.vector3d(-38, 0, 0)
+                    visible: false
+                    opacity: 1.0
+
+                    // Gleaming Red Shell Hull
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.026, 0.065, 0.026)
+                        position: Qt.vector3d(0, 0, 3)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#e74c3c"; roughness: 0.35 } ]
+                    }
+                    // Golden Brass Base
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.028, 0.022, 0.028)
+                        position: Qt.vector3d(0, 0, -1)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#ffd700"; metalness: 0.92; roughness: 0.2 } ]
+                    }
+                }
+
+                // --- BREAK-ACTION HINGED BARREL ASSEMBLY (Hinges downward around pivot at 0, 0.5, 13) ---
+                Node {
+                    id: shotgunBarrelAssembly
+                    position: Qt.vector3d(0, 0.5, 13)
+                    eulerRotation: Qt.vector3d(0, 0, 0)
+
+                    // Heavy Smoothbore Barrel
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.045, 0.36, 0.045)
+                        position: Qt.vector3d(0, 1.3, 17)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#121417"; metalness: 0.9; roughness: 0.25 } ]
+                    }
+                    // Tubular Magazine Underbarrel
+                    Model {
+                        source: "#Cylinder"
+                        scale: Qt.vector3d(0.038, 0.32, 0.038)
+                        position: Qt.vector3d(0, -2.7, 15)
+                        eulerRotation: Qt.vector3d(90, 0, 0)
+                        materials: [ PrincipledMaterial { baseColor: "#1d2126"; metalness: 0.8; roughness: 0.4 } ]
+                    }
+                    // Ribbed Polymer Pump / Forend
+                    Model {
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.065, 0.075, 0.18)
+                        position: Qt.vector3d(0, -2.7, 9)
+                        materials: [ PrincipledMaterial { baseColor: "#22272e"; roughness: 0.8 } ]
+                    }
+
+                    // Tactical Bead Front Sight
+                    Model {
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.015, 0.025, 0.02)
+                        position: Qt.vector3d(0, 4.5, 33)
+                        materials: [ PrincipledMaterial { baseColor: "#ff5722"; lighting: PrincipledMaterial.NoLighting } ]
+                    }
+
+                    // Shotgun Muzzle Flash & Light
+                    Model {
+                        id: shotgunMuzzleFlash
+                        source: "#Cube"
+                        scale: Qt.vector3d(0.20, 0.20, 0.20)
+                        position: Qt.vector3d(0, 1.3, 39)
+                        visible: false
+                        materials: [ PrincipledMaterial { baseColor: "#ff5722"; lighting: PrincipledMaterial.NoLighting } ]
+                    }
+                    PointLight {
+                        id: shotgunFlashLight
+                        position: Qt.vector3d(0, 1.3, 39)
+                        color: "#ff5722"
+                        brightness: 12.0
+                        visible: shotgunMuzzleFlash.visible
+                    }
                 }
             }
         }
@@ -2164,7 +2879,7 @@ Window {
         property bool eKeyHeld: false
 
         function syncMovement() {
-            if (root.playerIsDowned || player.isDead) {
+            if (root.playerIsDowned || player.isDead || root.showingLevelBriefing) {
                 player.setMoveInput(false, false, false, false)
                 return
             }
@@ -2172,6 +2887,21 @@ Window {
         }
 
         Keys.onPressed: function(event) {
+            if (root.showingLevelBriefing) {
+                if (event.key === Qt.Key_Escape) {
+                    levelBriefingOverlay.skipBriefing()
+                } else if (event.key === Qt.Key_Left) {
+                    levelBriefingOverlay.previousSlide()
+                } else if (event.key === Qt.Key_Space ||
+                           event.key === Qt.Key_Return ||
+                           event.key === Qt.Key_Enter ||
+                           event.key === Qt.Key_Right) {
+                    levelBriefingOverlay.nextSlide()
+                }
+                event.accepted = true
+                return
+            }
+
             if (event.key === Qt.Key_Escape) {
                 if (puzzleManager.activePuzzle > 0) {
                     puzzleManager.closeActivePuzzle()
@@ -2235,11 +2965,17 @@ Window {
             else if (event.key === Qt.Key_Shift) player.setSprint(true)
             else if (event.key === Qt.Key_Control) player.setCrouch(true)
             else if (event.key === Qt.Key_C) player.setCrawl(true)
-            else if (event.key === Qt.Key_Q) player.switchWeapon()
-            else if (event.key === Qt.Key_R) root.activeWeapon.reload()
+            else if (event.key === Qt.Key_Q) { root.cancelAllWeaponReloads(); player.switchWeapon(); }
+            else if (event.key === Qt.Key_R) {
+                if (!root.activeWeapon.isReloading && root.activeWeapon.ammo < root.activeWeapon.maxAmmo && root.activeWeapon.reserveAmmo > 0) {
+                    if (root.activeWeapon.isAiming) root.activeWeapon.toggleAim()
+                    root.activeWeapon.reload()
+                }
+            }
             else if (event.key === Qt.Key_1) player.useFoodPack()
             else if (event.key === Qt.Key_2) player.useBandage()
             else if (event.key === Qt.Key_3) player.useMedkit()
+            else if (event.key === Qt.Key_4 && player.hasShotgun) { root.cancelAllWeaponReloads(); player.setCurrentWeaponIndex(2); }
             else if (event.key === Qt.Key_E) {
                 if (!event.isAutoRepeat && !eKeyHeld) {
                     eKeyHeld = true
@@ -2256,7 +2992,7 @@ Window {
                         puzzleManager.closeActivePuzzle()
                         root.mouseLookActive = true
                     } else if (puzzleManager.targetPuzzleId > 0) {
-                        if (puzzleManager.interact(player.position, levelManager.currentLevel, !player.isDead)) {
+                        if (puzzleManager.interact(player.position, levelManager.currentLevel, !player.isDead && !root.playerIsDowned)) {
                             root.mouseLookActive = false
                             moveForward = false
                             moveBackward = false
@@ -2266,11 +3002,14 @@ Window {
                         }
                     } else {
                         var tgtDoor = levelManager.targetDoor
-                        var opened = levelManager.interactWithTargetDoor(player.position, enemyManager, !player.isDead)
+                        var opened = levelManager.interactWithTargetDoor(player.position, enemyManager, !player.isDead && !root.playerIsDowned)
                         if (opened && tgtDoor && networkManager && networkManager.isMultiplayer) {
+                            var wantOpen = (tgtDoor.isOpen || tgtDoor.isOpening)
                             for (var di = 0; di < levelManager.doorCount(); ++di) {
                                 if (levelManager.doorAt(di) === tgtDoor) {
-                                    networkManager.sendWorldEvent("door", di, tgtDoor.isOpen ? 1 : 0)
+                                    console.log((networkManager.isHost ? "[MP-HOST]" : "[MP-CLIENT]"), "Door toggled di=" + di + " wantOpen=" + wantOpen)
+                                    networkManager.sendDoorToggle(di, wantOpen)
+                                    networkManager.sendWorldEvent("door", di, wantOpen ? 1 : 0)
                                     break
                                 }
                             }
@@ -2327,13 +3066,14 @@ Window {
             property bool firstMove: true
 
             onWheel: function(wheel) {
-                if (gameManager.isPlaying && puzzleManager.activePuzzle === 0) {
+                if (gameManager.isPlaying && puzzleManager.activePuzzle === 0 && !root.showingLevelBriefing) {
+                    root.cancelAllWeaponReloads()
                     player.switchWeapon()
                 }
             }
 
             onPressed: function(mouse) {
-                if (!gameManager.isPlaying || puzzleManager.activePuzzle > 0 || levelManager.keypadVisible || root.playerIsDowned || player.isDead) return
+                if (root.showingLevelBriefing || !gameManager.isPlaying || puzzleManager.activePuzzle > 0 || levelManager.keypadVisible || root.playerIsDowned || player.isDead) return
 
                 if (!root.mouseLookActive) {
                     root.mouseLookActive = true
@@ -2344,13 +3084,14 @@ Window {
                 if (mouse.button === Qt.RightButton) {
                     root.activeWeapon.toggleAim()
                 } else if (mouse.button === Qt.LeftButton) {
+                    if (root.activeWeapon.isReloading) return
                     var dir = root.playerLookDirection()
                     root.activeWeapon.shootAll(player.cameraPosition, dir, gameWorld, enemyManager, bossArena)
                 }
             }
 
             onPositionChanged: function(mouse) {
-                if (!root.mouseLookActive || !gameManager.isPlaying || levelManager.keypadVisible) return
+                if (root.showingLevelBriefing || !root.mouseLookActive || !gameManager.isPlaying || levelManager.keypadVisible) return
 
                 if (firstMove) {
                     lastX = mouse.x
@@ -2383,17 +3124,19 @@ Window {
     HUD {
         id: hud
         anchors.fill: parent
-        visible: gameManager.isPlaying
+        visible: gameManager.isPlaying && !root.showingLevelBriefing
 
         playerHealth: player.health
         playerMaxHealth: player.maxHealth
         weaponIndex: player.currentWeaponIndex
         hasHeavyWeapon: player.hasHeavyWeapon
-        weaponName: player.currentWeaponIndex === 0 ? "SNIPER RIFLE" : "PLASMA REPEATER"
+        hasShotgun: player.hasShotgun
+        weaponName: (player.currentWeaponIndex === 0) ? "SNIPER RIFLE" : ((player.currentWeaponIndex === 1) ? "PLASMA REPEATER" : "SHOTGUN")
         ammo: root.activeWeapon.ammo
         maxAmmo: root.activeWeapon.maxAmmo
         reserveAmmo: root.activeWeapon.reserveAmmo
         isReloading: root.activeWeapon.isReloading
+        reloadProgress: root.activeWeapon.reloadProgress
         isScoped: root.activeWeapon.isAiming
         score: gameManager.score
 
@@ -2401,6 +3144,8 @@ Window {
         sniperReserve: sniperWeapon.reserveAmmo
         heavyAmmo: heavyWeapon.ammo
         heavyReserve: heavyWeapon.reserveAmmo
+        shotgunAmmo: shotgunWeapon.ammo
+        shotgunReserve: shotgunWeapon.reserveAmmo
 
         // Nearest enemy info from EnemyManager
         enemyHealth: enemyManager.nearestEnemyHealth
@@ -2567,7 +3312,7 @@ Window {
     StoryScreen {
         id: storyScreen
         anchors.fill: parent
-        visible: gameManager.isStoryText && !introSlideshow.visible
+        visible: gameManager.isStoryText && !introSlideshow.visible && !root.showingLevelBriefing
         title: levelManager.storyTitle
         storyText: levelManager.storyText
         isWin: levelManager.currentLevel > 3 || gameManager.isWon
@@ -2579,8 +3324,33 @@ Window {
                 gameManager.continueFromStory()
                 audioManager.playAmbient(levelManager.currentLevel)
                 root.mouseLookActive = true
+                mouseController.firstMove = true
+                player.centerCursor(root)
                 inputHandler.forceActiveFocus()
             }
+        }
+    }
+
+    // ==================== PRE-LEVEL BRIEFING SLIDESHOW ====================
+    LevelBriefingOverlay {
+        id: levelBriefingOverlay
+        anchors.fill: parent
+        visible: root.showingLevelBriefing && !introSlideshow.visible && !gameManager.isMainMenu
+        onBriefingFinished: {
+            root.showingLevelBriefing = false
+            if (gameManager.isStoryText) {
+                if (levelManager.currentLevel > 3 || gameManager.isWon) {
+                    gameManager.triggerWin()
+                    root.mouseLookActive = false
+                    return
+                }
+                gameManager.continueFromStory()
+            }
+            audioManager.playAmbient(levelManager.currentLevel)
+            root.mouseLookActive = true
+            mouseController.firstMove = true
+            player.centerCursor(root)
+            inputHandler.forceActiveFocus()
         }
     }
 
@@ -2657,7 +3427,12 @@ Window {
             root.hitNotificationText = "FIRETEAM DEPLOYED // SQUAD: " + pCount + " SURVIVORS"
             root.hitNotificationColor = "#2ecc71"
             hitNotificationTimer.restart()
-            inputHandler.forceActiveFocus()
+            if (root.showingLevelBriefing) {
+                root.mouseLookActive = false
+                levelBriefingOverlay.forceActiveFocus()
+            } else {
+                inputHandler.forceActiveFocus()
+            }
         }
         onCloseRequested: {
             root.showingTeamSelect = false
@@ -2668,7 +3443,7 @@ Window {
     PauseMenu {
         id: pauseMenu
         anchors.fill: parent
-        visible: gameManager.isPaused
+        visible: gameManager.isPaused && !root.showingLevelBriefing
         gameManager: gameManager
         currentLevel: levelManager.currentLevel
         onResumeRequested: {
@@ -2679,18 +3454,26 @@ Window {
         }
         onRestartRequested: {
             root.restartCurrentLevel()
-            audioManager.playAmbient(levelManager.currentLevel)
-            root.mouseLookActive = true
-            inputHandler.forceActiveFocus()
+            if (!root.showingLevelBriefing) {
+                audioManager.playAmbient(levelManager.currentLevel)
+                root.mouseLookActive = true
+                inputHandler.forceActiveFocus()
+            }
         }
         onChangeLevelRequested: function(lvl) {
             root.setupLevel(lvl, false)
             gameManager.restartCurrentLevel()
-            audioManager.playAmbient(lvl)
-            root.mouseLookActive = true
-            inputHandler.forceActiveFocus()
+            if (root.showingLevelBriefing) {
+                root.mouseLookActive = false
+                levelBriefingOverlay.forceActiveFocus()
+            } else {
+                audioManager.playAmbient(lvl)
+                root.mouseLookActive = true
+                inputHandler.forceActiveFocus()
+            }
         }
         onMainMenuRequested: {
+            root.showingLevelBriefing = false
             audioManager.stopAmbient()
             enemyManager.clearAll()
             gameManager.returnToMainMenu()
@@ -2712,12 +3495,15 @@ Window {
                 root.startNewCampaign(1)
             } else {
                 root.restartCurrentLevel()
-                audioManager.playAmbient(levelManager.currentLevel)
-                root.mouseLookActive = true
-                inputHandler.forceActiveFocus()
+                if (!root.showingLevelBriefing) {
+                    audioManager.playAmbient(levelManager.currentLevel)
+                    root.mouseLookActive = true
+                    inputHandler.forceActiveFocus()
+                }
             }
         }
         onMainMenuRequested: {
+            root.showingLevelBriefing = false
             audioManager.stopAmbient()
             enemyManager.clearAll()
             gameManager.returnToMainMenu()
