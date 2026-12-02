@@ -1,102 +1,85 @@
-﻿# Project VANGUARD: College Viva Examination Preparation Guide
+# Project VANGUARD: College Viva Examination Preparation Guide
 
-This guide contains realistic viva examination questions with concise, technically rigorous answers based **strictly on the actual C++ and QML codebase** of **FPSLabGame - Project VANGUARD**.
-
----
-
-### Q1: What architecture did you use to bridge C++ and QML, and why?
-**Answer:**  
-We used Qt's declarative meta-object system (`QObject`, `Q_PROPERTY`, `Q_INVOKABLE`, and `QML_ELEMENT`).
-* **C++ Backend**: Houses computationally heavy systems, real-time physics simulation, DDA raycasting, audio management, and state machines (`GameManager`, `Player`, `Weapon`, `EnemyManager`).
-* **QML Frontend**: Handles reactive UI layout, particle overlays, and 3D scene-graph rendering via Qt Quick 3D.
-* **Communication**: QML binds reactively to C++ `Q_PROPERTY` signals (e.g., `player.health`, `activeWeapon.ammo`) and invokes C++ methods via `Q_INVOKABLE` (e.g., `player.useFoodPack()`, `activeWeapon.fire()`), ensuring complete separation of concerns and 60 FPS performance.
+This guide provides crisp viva examination questions and answers aligned strictly with the current **C++17** and **Qt Quick 3D / QML** codebase of **FPSLabGame — Project VANGUARD**.
 
 ---
 
-### Q2: How are thousands of 3D voxel blocks rendered without dropping below 60 FPS?
+### Q1: How do C++ simulation logic and QML UI communicate without blocking frames?
 **Answer:**  
-We implemented hardware instanced rendering using Qt Quick 3D’s `QQuick3DInstancing` in [`TileMapInstancing.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/TileMapInstancing.cpp).  
-Instead of creating individual `Model` nodes for every block (which would choke the CPU with draw calls), we read the 2D tile matrix and pack all block 3D translation vectors and scales into a single binary GPU instance table (`InstanceTableEntry`). A single `#Cube` mesh primitive is rendered by the GPU using this instance table in **one single draw call**.
+Using Qt's meta-object bindings (`Q_OBJECT`, `Q_PROPERTY`, `Q_INVOKABLE`, `QML_ELEMENT`):
+* **C++ Backend**: Owns physics (`CollisionSystem`, `GameWorld`), weapons (`Sniper`, `HeavyWeapon`, `Shotgun`), AI (`EnemyManager`), puzzles (`PuzzleManager`), and UDP networking (`NetworkManager`).
+* **QML Frontend**: Drives the `View3D` scene, procedural reload animations, HUD, 2D Minimap, and overlays inside `Main.qml`'s `FrameAnimation` loop while reacting automatically to C++ property notifications.
 
 ---
 
-### Q3: How does shooting hit detection work? Do you use physics colliders or raycasting?
+### Q2: How are thousands of 3D map cubes rendered smoothly at 60 FPS?
 **Answer:**  
-We use analytical **Digital Differential Analysis (DDA) raycasting** in [`Sniper.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Sniper.cpp) and [`HeavyWeapon.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/HeavyWeapon.cpp).  
-When the weapon discharges, a 3D ray is projected along the camera's forward vector. The DDA algorithm steps through the discrete 2D level grid cell by cell until it intersects a solid block (`Wall`, `Crate`, `CoreWall`). Simultaneously, cylinder intersection tests check for active enemies and cooling vents along the ray. If an entity is struck before the nearest wall, damage is applied; otherwise, a hit spark is generated at the wall intersection point.
+Via hardware GPU instancing in [src/TileMapInstancing.cpp](../src/TileMapInstancing.cpp) subclassing `QQuick3DInstancing`. Instead of creating thousands of separate QML `Model` nodes, each map layer packs all `QMatrix4x4` block transforms plus deterministic ±6% RGB tile tinting into one contiguous GPU instance table rendered with a single `#Cube` mesh call inside [qml/LevelView.qml](../qml/LevelView.qml).
 
 ---
 
-### Q4: How is a headshot distinguished from a bodyshot?
+### Q3: How does hitscan shooting detect walls, enemies, cooling vents, and relays?
 **Answer:**  
-When an enemy is struck, the hit point height ($y$) along the entity's vertical axis is evaluated:
-* If $y \in [110, 160]\text{ units}$ (the upper third of the model), it is classified as a **Headshot** ($80\text{ damage}$ with golden sparks and critical audio).
-* If $y \in [0, 110]\text{ units}$, it is classified as a **Bodyshot** ($40\text{ damage}$ with red blood-sparks).
+In [src/GameWorld.cpp](../src/GameWorld.cpp), `GameWorld::raycastDDA()` performs a **Digital Differential Analysis (DDA)** grid traversal combined with obstacle bounding boxes to compute the nearest geometry distance $t_{\text{wall}}$. Weapon fire (`Sniper`, `HeavyWeapon`, `Shotgun`) tests active enemy Head/Body hitboxes, Level 3 Cooling Vents, and Level 1 overhead Power Relays along that same ray and resolves strictly the closest intersection before $t_{\text{wall}}$.
 
 ---
 
-### Q5: How do the hostile enemies make decisions? Explain their AI.
+### Q4: How are wall corners prevented from snagging player movement?
 **Answer:**  
-Enemies run an autonomous Finite State Machine (FSM) implemented in [`Enemy.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Enemy.cpp):
-* **Drone (Melee Automaton)**: Starts in `Idle`. When the player enters detection range ($1,200\text{ units}$), it transitions to `Chasing`, moving toward the player at $260\text{ units/s}$. Within $80\text{ units}$, it transitions to `Attacking`, executing a melee swipe dealing $10\text{ damage}$ every second.
-* **Sentinel (Ranged Turret)**: Stationary tripod defense battery. It monitors line-of-sight to the player via grid raycasting. If unobstructed and within $1,400\text{ units}$, it enters `Attacking`, firing a plasma bolt dealing $15\text{ damage}$ every $2.0\text{ s}$.
+`CollisionSystem::resolveMovement()` ([src/CollisionSystem.cpp](../src/CollisionSystem.cpp)) splits displacement into sub-steps (max `25.0 u` per step) and resolves **X-axis overlap separately from Z-axis overlap** against solid tiles and blocking doors. Because X and Z are independent, pressing diagonally against a wall yields smooth wall-sliding, while Crawling shrinks horizontal collision radius from `32.0 u` to `26.0 u` (`eyeHeight = 45.0 u`) for passing through low ducts.
 
 ---
 
-### Q6: How do you prevent memory leaks and garbage collection stutters with enemies?
+### Q5: Compare the three weapons and explain the procedural reload rigs.
 **Answer:**  
-We use the **Object Pool Pattern** in [`EnemyManager.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/EnemyManager.cpp).  
-During startup, a fixed pool of `MAX_ACTIVE_ENEMIES = 16` objects is pre-allocated on the heap. Spawning an enemy simply fetches an inactive instance from the pool and resets its coordinates. When an enemy dies, it is marked inactive rather than deleted. This ensures **zero dynamic memory allocations (`new`/`delete`) during active combat**.
+* **AK-47 Tactical Rifle (`Sniper`)**: `100` Headshot / `40` Body damage, `5` rounds (`10` in Easy L3), `2.0 s` 4-phase QML reload (cant rifle, rock-out mag, rock-in fresh mag, rack right-side charging handle).
+* **Plasma Repeater (`HeavyWeapon`)**: `25` damage per bolt, `30`-round mag, `0.15 s` rapid cooldown, `2.5 s` reload.
+* **Tactical Shotgun (`Shotgun`)**: `220` direct blast (one-shots `200 HP` Sentinels and `40 HP` Drones), `1`-shell capacity, `1.6 s` break-action barrel-hinge + shell-ejection reload triggered automatically after every shot, calling `commitReload()` on completion.
 
 ---
 
-### Q7: How does the game guarantee that maps are always winnable?
+### Q6: How do Enemy AI states, BFS pathfinding, and Room-Wide Ambush work?
 **Answer:**  
-During level initialization in [`LevelData.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/LevelData.cpp), a **Breadth-First Search (BFS) reachability algorithm** executes from the player's spawn tile (`TileCode::PlayerSpawn = 3`). The queue visits all connected walkable floor cells to confirm that a valid unobstructed path exists to the exit tile (`TileCode::Level1Exit = 4` or `TileCode::Level2Exit = 6`). If unreachable, an error assertion is logged.
+In [src/EnemyManager.cpp](../src/EnemyManager.cpp) and [src/Enemy.cpp](../src/Enemy.cpp):
+* `EnemyManager` pre-allocates a fixed pool of `MAX_ACTIVE_ENEMIES = 30` entities (zero dynamic combat allocations).
+* **Drones (`40 HP`)** use `Idle -> Chase -> Attack -> Dead`; **Sentinels (`200 HP`)** use `Guard -> Detect -> Aim (0.35s) -> Shoot -> Search -> Dead`.
+* Enemies compute 2D grid paths via zero-allocation `computeBFSPath()` every `0.4 s`, treating closed bulkhead doors as blocked.
+* `LevelManager::isInSameRoom()` flood-fills rooms up to closed doors so entering a room alerts all enemies inside, while `hasOpenRouteTo()` triggers aggro within 10 unobstructed blocks.
 
 ---
 
-### Q8: How does player movement and camera looking work? Why doesn't the camera flip over?
+### Q7: How does the custom corridor shader keep dark areas atmospheric yet playable?
 **Answer:**  
-In [`Player.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Player.cpp):
-* Horizontal movement uses forward and right vectors derived from the camera yaw angle ($\theta$).
-* Mouse motion delta directly updates yaw ($\theta$) and pitch ($\phi$).
-* To prevent gimbal flip and disorienting camera inversions, pitch is strictly clamped:
-  $$\phi = \text{qBound}(-89.0^\circ, \phi + \Delta y, +89.0^\circ)$$
+[qml/dark_hallway.frag](../qml/dark_hallway.frag) computes radial distance from screen center (`length(vCenterOffset)`) to apply a smooth vignette and an additive toggleable flashlight beam (`[F]`). Crucially, darkness attenuation is clamped to a **`0.65` minimum visibility floor** so walls and silhouettes always remain readable, with `[H]` toggling the shader on or off.
 
 ---
 
-### Q9: How do you handle pausing the game?
+### Q8: How is Level 1 progression validated and organized?
 **Answer:**  
-Pausing is coordinated by the `GameManager` state machine:
-* Pressing `Esc` changes state to `GameState::Paused`.
-* In `Main.qml`, input event forwarding is blocked, mouse cursor lock is released (`Qt.ArrowCursor`), and delta time accumulation in `FrameAnimation` is ignored.
-* When paused, enemy updates, projectile physics, and weapon cooldowns are frozen.
-* Pressing `Esc` or clicking Resume returns state to `GameState::Playing` and restores mouse locking.
+[src/LevelData.cpp](../src/LevelData.cpp) runs BFS `checkReachability()` from `TileCode::PlayerSpawn` across walkable tiles (`48 × 48` Level 1, `64 × 64` Level 2, `40 × 40` Level 3) to confirm unobstructed routes. Inside Level 1, [src/PuzzleManager.cpp](../src/PuzzleManager.cpp) tracks four independent puzzles (Cargo Warehouse Crane/Riddle, Power Routing + 200A Fuse & Laser Cage Relays, Security Terminal + Admin Clues, Coolant Valves) granting Access Keys `K1`–`K4` for the Exit Elevator (`Tile 4`).
 
 ---
 
-### Q10: How do player stats (health, unlocked weapons, ammo) carry over between levels?
+### Q9: How does camera pitch stay safe from gimbal inversion?
 **Answer:**  
-In [`Main.qml`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/qml/Main.qml), when the player reaches an exit elevator or descent shaft, `advanceToNextLevel()` calls `setupLevel(nextLvl, true)` with `isTransition = true`:
-* The player's remaining health, `hasHeavyWeapon` boolean, sniper/plasma magazine ammo, reserve ammo, and inventory items (Food, Bandage, Medkit counts) are preserved in temporary variables.
-* The new 3D level geometry is instanced and player coordinates are placed at the new map's spawn point.
-* The preserved stats are immediately restored onto the player.
-* Full resets to default values only occur when the user explicitly clicks **Restart** or returns to the **Main Menu**.
+In [src/Player.cpp](../src/Player.cpp), vertical look angle is clamped strictly to `[-80°, +80°]` (`GameConfig::PITCH_LIMIT_MIN` / `PITCH_LIMIT_MAX`) while horizontal yaw rotates freely through 360°.
 
 ---
 
-### Q11: How does the Level 3 Boss encounter work?
+### Q10: How does LAN Co-op Multiplayer stay synchronized without Host/Client desyncs?
 **Answer:**  
-In [`BossArena.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/BossArena.cpp):
-* The central VANGUARD core is shielded by an energy barrier and cannot take damage while cooling vents exist.
-* Four Corner Cooling Vents ($150\text{ HP}$ each) are placed around the arena.
-* The player must snipe or blast all four vents.
-* Perimeter Drone spawners reinforce the room every $5.0\text{ s}$, strictly throttled to a maximum of **4 active enemies**.
-* When all four vents are destroyed (`activeVentsCount == 0`), the core shield collapses, triggering the victory sequence.
+[src/NetworkManager.cpp](../src/NetworkManager.cpp) uses **Host-Authoritative UDP synchronization** on port `45454`:
+* **Host** executes local interactions (doors, pickups, puzzles, hits) directly, evaluates AI against a unified target list of all living Host + remote players (`updateAllMultiplayer`), broadcasts `enemies_sync` at `20 Hz`, sends targeted `player_damaged` / `enemy_shoot` events, and sends `5 Hz` `world_snapshot` state reconciliation (never overwriting itself).
+* **Clients** disable local enemy damage deduction, instead sending `enemy_hit`, `door_toggle`, and `pickup_taken` packets to the Host. Remote teammates render via [qml/SurvivorModel.qml](../qml/SurvivorModel.qml) with `eulerRotation.y: 180.0 - root.yaw` so facing matches camera direction.
 
 ---
 
-### Q12: How is sound playback implemented without causing audio lag or frame drops?
+### Q11: How does the Level 3 Boss fight work?
 **Answer:**  
-In [`AudioManager.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/AudioManager.cpp), sound effects are managed using `QSoundEffect` pools running on low-latency native OS audio backends. Sounds are pre-loaded at launch into memory buffers. Calling `playGunshot()` or `playHitFeedback()` triggers an already-cached voice without touching the hard drive or blocking the main GUI thread.
+In [src/BossArena.cpp](../src/BossArena.cpp), the central Logic Core cannot be bypassed directly while four Cooling Vents (`150 HP` each) remain active around the radial `40 × 40` arena. Perimeter Drones reinforce every `5.0 s`. Destroying all four vents collapses core coolant integrity and opens extraction (`Tile 11`).
+
+---
+
+### Q12: How do audio and pre-level briefings avoid stuttering or interrupting gameplay?
+**Answer:**  
+[src/AudioManager.cpp](../src/AudioManager.cpp) pre-loads pooled `QSoundEffect` voices so gunfire, reloads, door slides, and explosions play without disk I/O latency, while `MediaPlayer` streams `prologue_final.flac`. Before Levels 1–3, [qml/LevelBriefingOverlay.qml](../qml/LevelBriefingOverlay.qml) presents skippable `PreserveAspectFit` schematics—pausing the clock and AI in solo play while keeping LAN packets live in multiplayer.

@@ -90,3 +90,15 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
+# ==================== Lab Assignments & Project Reports ====================
+*.docx
+~$*.docx
+*.pdf
+screenshots/
+scratch/build_report.py
+scratch/exact_toc.json
+scratch/exact_toc.tsv
+scratch/pdf_pages/
+scratch/v_p*.png
+
+

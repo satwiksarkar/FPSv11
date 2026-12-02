@@ -1,155 +1,135 @@
-﻿# Project VANGUARD: Technical Architecture & Core Algorithms
+# Project VANGUARD: Technical Architecture & Core Algorithms
 
-This document provides in-depth technical explanations of the algorithms, mathematical foundations, and rendering pipelines implemented in **FPSLabGame - Project VANGUARD**.
+This document details the algorithms, mathematical foundations, rendering shaders, AI state machines, and multiplayer architecture implemented in **FPSLabGame — Project VANGUARD**.
 
 ---
 
-## 1. 2D Tile Arrays & Symbolic Tile Encodings
+## 1. 2D Tile Grids & Symbolic Tile Encodings
 
-The entire game world across all three levels is defined using discrete 2D integer grids in [`src/LevelData.h`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/LevelData.h). Each matrix cell represents a fixed world space volume of dimension $100 \times 100 \times 100\text{ units}$ (`GameConfig::BLOCK_SIZE`).
+Levels 1–3 are defined by discrete 2D integer matrices in [src/LevelData.h](../src/LevelData.h) and [src/LevelData.cpp](../src/LevelData.cpp). Each grid cell spans `BLOCK_SIZE = 100.0` world units horizontally and stacks vertically using per-tile floor and ceiling heights (`getFloorHeight`, `getCeilingHeight`) for ducts, catwalks, and industrial bays:
 
 ```cpp
 namespace TileCode {
-    constexpr int Empty              = 0; // Air / Open walkable floor
-    constexpr int Wall               = 1; // Solid boundary wall (Height: 3 blocks)
-    constexpr int Crate              = 2; // Metal shipping container obstacle (Height: 2 blocks)
-    constexpr int PlayerSpawn        = 3; // Initial player spawn location (Floor)
-    constexpr int Level1Exit         = 4; // Extraction elevator (Level 1 exit)
-    constexpr int Level2Exit         = 6; // Descent shaft (Level 2 exit)
-    constexpr int HeavyWeaponPickup  = 7; // The Cache: Plasma Repeater unlock (Level 2)
-    constexpr int TriggerTrap        = 8; // Crossfire ambush trigger floor (Level 2)
-    constexpr int CoreWall           = 9; // VANGUARD armored mainframe pillar (Height: 4 blocks)
+    constexpr int Empty = 0;              // Walkable floor
+    constexpr int Wall = 1;               // Solid reinforced wall (height: 300 u)
+    constexpr int Crate = 2;              // Shipping crate obstacle (height: 200 u)
+    constexpr int PlayerSpawn = 3;        // Initial spawn tile
+    constexpr int Level1Exit = 4;         // Level 1 extraction elevator
+    constexpr int AmmoPickup = 5;         // Ammunition resupply tile
+    constexpr int Level2Exit = 6;         // Level 2 descent shaft
+    constexpr int HeavyWeaponPickup = 7;  // Plasma Repeater unlock (Level 2)
+    constexpr int TriggerTrap = 8;        // Crossfire ambush trigger (Level 2)
+    constexpr int CoreWall = 9;           // VANGUARD armored mainframe blocks (Level 3)
+    constexpr int Door = 10;              // Interactive 5-state sliding bulkhead door
+    constexpr int Level3Exit = 11;        // Level 3 extraction pad
+    constexpr int DoorPocket = 12;        // Solid sliding door housing
 }
 ```
 
-* **Level 1 (`level1[32][32]`)**: Tight industrial maze with claustrophobic corridors and a $10 \times 10$ open Loading Bay.
-* **Level 2 (`level2[64][64]`)**: Multi-wing Armory complex containing an isolated cache room, crossfire killzones, and automated defense turrets.
-* **Level 3 (`level3[40][40]`)**: Open square arena with 4 corner cooling towers surrounding the central armored VANGUARD AI mainframe.
+* **Level 1 (`48 × 48`) — Fabrication Floors**: Multi-room complex featuring the Cargo Warehouse, Shooting Gallery (`Laser Cage` + overhead Power Relays), Electrical Switchboard, Security Terminal, Administration Clues, and 4 encrypted Access Keys (`K1`–`K4`).
+* **Level 2 (`64 × 64`) — The Armory**: Large corridor fortress housing Sentinels, Patrol Drones, **The Cache (`Tile 7`)**, unlockable **Shotgun**, and the **Crossfire Ambush (`Tile 8`)**.
+* **Level 3 (`40 × 40`) — Logic Core Arena**: Radial boss chamber housing the shielded Logic Core surrounded by four destructible `150 HP` Cooling Vents and extraction pad (`Tile 11`).
 
 ---
 
-## 2. Converting 2D Grids to 3D Geometry: GPU Hardware Instancing
+## 2. GPU Hardware Instancing (`TileMapInstancing`)
 
-Rendering thousands of individual `Model` components in a 3D scene would saturate the CPU-to-GPU command pipeline with draw calls. To achieve a locked 60 FPS, Project VANGUARD implements hardware-accelerated instanced rendering via [`src/TileMapInstancing.h/.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/TileMapInstancing.h), which inherits from `QQuick3DInstancing`.
+Rendering thousands of standalone `#Cube` QML nodes would saturate scene-graph CPU overhead. Instead, [src/TileMapInstancing.cpp](../src/TileMapInstancing.cpp) subclasses `QQuick3DInstancing` to pack static architectural layers (walls, stone blocks, crates, floor plates, ceilings, exit pads, and ammo crates) into contiguous GPU buffers:
 
-### Implementation Pipeline:
-1. `LevelManager::loadLevel(index)` parses the active 2D integer matrix.
-2. For each block height layer ($h \in [0, \text{height}-1]$) and block type (`Wall`, `Crate`, `CoreWall`):
-   - A 3D translation vector is calculated:  
-     $$\vec{P} = \left( (\text{col} + 0.5) \cdot S,\; (h + 0.5) \cdot S,\; (\text{row} + 0.5) \cdot S \right)$$  
-     where $S = 100.0\text{ units}$.
-   - A $4 \times 4$ transformation matrix is packed into a binary `InstanceTableEntry`.
-   - The instance buffer is uploaded directly to GPU VRAM via `createInstanceTable()`.
-3. In [`qml/LevelView.qml`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/qml/LevelView.qml), a single `#Cube` primitive model is bound to the instancing table:
-   ```qml
-   Model {
-       source: "#Cube"
-       instancing: wallInstancing
-       materials: [ PrincipledMaterial { ... } ]
-   }
-   ```
-**Result**: The GPU draws up to $1,500+$ textured blocks in a **single draw call**, eliminating CPU overhead.
+1. Each cell maps to world center:
+   $$\vec{P} = \left((\text{col} + 0.5) \cdot S,\; y_{\text{center}},\; (\text{row} + 0.5) \cdot S\right), \quad S = 100.0$$
+2. Each block computes a `QMatrix4x4` transform and deterministic integer-hash ±6% RGB per-tile color tinting, avoiding flat tiled repetition while batching an entire structural layer into a single GPU instanced draw pass inside [qml/LevelView.qml](../qml/LevelView.qml).
 
 ---
 
-## 3. Player Kinematics, Crouching, and Camera Architecture
+## 3. Custom Corridor Vignette & Flashlight GLSL Shaders
 
-Player motion is simulated in [`src/Player.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Player.cpp) using discrete integration over variable delta time ($\Delta t$).
+To establish dark sci-fi atmosphere without sacrificing combat readability, `SceneEnvironment` attaches [qml/dark_hallway.vert](../qml/dark_hallway.vert) and [qml/dark_hallway.frag](../qml/dark_hallway.frag):
 
-* **Horizontal Movement**: Direction vectors are derived from camera yaw ($\theta$):
-  $$\vec{F}_{\text{forward}} = \begin{pmatrix} \sin\theta \\ 0 \\ \cos\theta \end{pmatrix}, \quad \vec{F}_{\text{right}} = \begin{pmatrix} \cos\theta \\ 0 \\ -\sin\theta \end{pmatrix}$$
-  Velocity is scaled by player movement state ($240\text{ units/s}$ walking, $120\text{ units/s}$ crouching).
-* **Vertical Kinematics & Jumping**:
-  $$v_y(t + \Delta t) = v_y(t) - g \cdot \Delta t \quad (g = 980\text{ units/s}^2)$$
-  When grounded, pressing Space injects an upward impulse $v_y = 350\text{ units/s}$.
-* **Crouching Height Lerp**:
-  Eye height smoothly interpolates between standing ($150\text{ units}$) and crouching ($75\text{ units}$):
-  $$H_{\text{eye}}(t + \Delta t) = \text{lerp}(H_{\text{eye}}, H_{\text{target}}, 14 \cdot \Delta t)$$
-* **Camera Clamping**: Mouse delta directly controls pitch ($\phi \in [-89^\circ, +89^\circ]$) and unbounded yaw ($\theta \in [0^\circ, 360^\circ)$).
+* Using screen-center offset $\vec{d} = \text{vCenterOffset}$, the fragment shader darkens peripheral vision smoothly with radial distance.
+* Toggling `[F]` injects an additive smooth radial beam (`uFlashlightOn`) centered on the aim reticle.
+* Darkness attenuation is clamped (`clamp(..., 0.65, 1.0)`) so distant hallways remain moody without ever clipping to unplayable pitch black; `[H]` lets operators toggle the shader live.
 
 ---
 
-## 4. Ballistics & Digital Differential Analysis (DDA) Raycasting
+## 4. Player Kinematics & Sub-Stepped AABB Wall-Sliding
 
-When the player discharges the AK-47 Sniper Rifle or Heavy Plasma Cannon, collision testing must verify whether obstacles obstruct the shot before impacting enemies or cooling vents. Instead of expensive bounding volume hierarchies, [`src/Sniper.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Sniper.cpp) executes an exact **2D/3D Grid Digital Differential Analyzer (DDA)** algorithm.
+Player motion in [src/Player.cpp](../src/Player.cpp) updates planar basis vectors from camera yaw ($\theta$), clamping pitch strictly to $[-80^\circ, +80^\circ]$:
 
-### Mathematical Formulation:
-Given ray origin $\vec{O} = (x_0, y_0, z_0)$ and normalized unit direction $\vec{D} = (d_x, d_y, d_z)$:
-1. Calculate step direction: $\text{step}_x = \text{sgn}(d_x), \; \text{step}_z = \text{sgn}(d_z)$.
-2. Calculate delta distances: $\Delta t_x = \left|\frac{S}{d_x}\right|, \; \Delta t_z = \left|\frac{S}{d_z}\right|$.
-3. Calculate distance to first cell boundary:
-   $$t_{\text{max}, x} = \frac{(\text{boundary}_x - x_0)}{d_x}, \quad t_{\text{max}, z} = \frac{(\text{boundary}_z - z_0)}{d_z}$$
-4. Increment through the 2D grid stepping along whichever axis has the smaller $t_{\text{max}}$.
-5. If the current tile contains a solid block (`Wall`, `Crate`, `CoreWall`), raycast terminates at wall hit distance $t_{\text{wall}}$.
+$$\vec{F}_{\text{forward}} = \begin{pmatrix} \sin\theta \\ 0 \\ -\cos\theta \end{pmatrix}, \quad \vec{F}_{\text{right}} = \begin{pmatrix} \cos\theta \\ 0 \\ \sin\theta \end{pmatrix}$$
 
-### Hit Resolution Hierarchy:
-1. Ray is tested against all active enemies (Cylinder hit test: distance along ray to enemy center $< \text{radius}$).
-   - If distance $< t_{\text{wall}}$, enemy is hit!
-   - Headshot: Hit height $y \in [110, 160]\text{ units} \implies \text{80 Damage}$.
-   - Bodyshot: Hit height $y \in [0, 110]\text{ units} \implies \text{40 Damage}$.
-2. Ray is tested against active Level 3 Cooling Vents ($150\text{ HP}$).
-3. If no entity is intersected before $t_{\text{wall}}$, weapon produces impact sparks on the wall surface.
+| Stance | Move Speed (`u/s`) | Eye Height (`u`) | Horizontal Radius (`u`) |
+|:-------|:-------------------|:-----------------|:------------------------|
+| **Standing** | `300.0` | `160.0` | `32.0` |
+| **Sprinting (`Shift`)** | `450.0` | `160.0` | `32.0` |
+| **Crouching (`C`)** | `140.0` | `90.0` | `32.0` |
+| **Crawling (`Ctrl / Z`)** | `85.0` | `45.0` | `26.0` (low ducts) |
+
+Frame displacement passes through `CollisionSystem::resolveMovement()` ([src/CollisionSystem.cpp](../src/CollisionSystem.cpp)), subdividing displacements above `25.0 u` and resolving **X-axis** overlap prior to **Z-axis** overlap against solid tiles and blocking `Door` bounds—delivering smooth corner-free wall sliding.
 
 ---
 
-## 5. Enemy AI Finite State Machines (FSM)
+## 5. Ballistics, DDA Raycasting & Procedural Weapon Rigs
 
-Hostile automatons operate under an autonomous state machine in [`src/Enemy.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/Enemy.cpp):
+All three weapons (**AK-47 Tactical Rifle**, **Plasma Repeater**, and **Shotgun**) inherit shared ammo/cooldown/commit-reload lifecycles from [src/Weapon.cpp](../src/Weapon.cpp) and trace shots via `GameWorld::raycastDDA()` ([src/GameWorld.cpp](../src/GameWorld.cpp)):
+
+1. Compute DDA step signs (`stepX`, `stepZ`), initial cell-boundary `tMax`, and axis stride `tDelta`.
+2. Step across grid cells and test obstacle bounding boxes to locate the nearest geometry hit distance $t_{\text{wall}}$.
+3. In parallel, evaluate enemy Head/Body capsules/AABBs, Level 3 Cooling Vents, and Level 1 overhead Power Relays (`damagePowerRelay`), resolving strictly the closest intersection before $t_{\text{wall}}$.
+
+| Weapon | Damage | Mag / Reserve | Fire Cooldown | Procedural QML Reload Animation ([qml/Main.qml](../qml/Main.qml)) |
+|:-------|:-------|:--------------|:--------------|:------------------------------------------------------------------|
+| **AK-47 Rifle (`Sniper`)** | `100` HS / `40` Body | `5` (`10` Easy L3) / `20` | `0.60 s` | `2.0 s` 4-phase: cant rifle, rock-out mag, rock-in fresh mag, rack right-side charging handle |
+| **Plasma Repeater (`HeavyWeapon`)** | `25` per bolt | `30` / `90` | `0.15 s` | `2.5 s` battery swap |
+| **Tactical Shotgun (`Shotgun`)** | `220` Blast | `1` / `6` (`+4`/box) | `0.50 s` | `1.6 s` auto break-action: hinge barrel `-38°`, eject shell arc, slide fresh cartridge, snap shut |
+
+---
+
+## 6. Dual-Archetype Enemy AI, BFS Navigation & Room Flood-Fill
+
+[src/EnemyManager.cpp](../src/EnemyManager.cpp) pre-allocates `MAX_ACTIVE_ENEMIES = 30` pooled entities with zero runtime heap churn. Both archetypes recompute 2D grid Breadth-First Search paths (`computeBFSPath`) every `0.4 s` (never per-frame), treating walls and closed bulkhead doors as blocked:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle
-    Idle --> Chasing : Player detected within detection radius
-    Chasing --> Attacking : In attack range (Drone <= 80 units / Sentinel <= 1400 units)
-    Attacking --> Chasing : Player retreats outside attack range
-    Chasing --> Idle : Player beyond leash distance
-    Attacking --> Dead : Health <= 0
-    Chasing --> Dead : Health <= 0
+    state "Aerial Drone (40 HP)" as D {
+        [*] --> Idle
+        Idle --> Chase : Room Alert / 10-Tile Open Route / LoS
+        Chase --> Attack : Range <= 140u (Melee) or 2500u (Shooter)
+        Attack --> Chase : Target Moves
+        Chase --> Dead : HP <= 0
+        Attack --> Dead : HP <= 0
+    }
+    state "Heavy Sentinel (200 HP)" as S {
+        [*] --> Guard
+        Guard --> Detect : 3500u LoS / Room Alert
+        Detect --> Aim : 0.35s Lock-On
+        Aim --> Shoot : 2.0s Blaster Fire (15 DMG, 60% Acc)
+        Shoot --> Search : Target Breaks LoS
+        Search --> Dead : HP <= 0
+    }
 ```
 
-1. **Drone (Melee Chaser)**:
-   - Moves along unobstructed vectors directly toward player camera position ($260\text{ units/s}$).
-   - Executes melee strike when distance $\le 80\text{ units}$, inflicting $10\text{ damage}$ with a $1.0\text{ s}$ cooldown.
-2. **Sentinel (Heavy Turret)**:
-   - Fixed stationary defense battery placed on floor corners.
-   - Evaluates line-of-sight against player via grid raycast.
-   - When line-of-sight is clear, discharges plasma beam every $2.0\text{ s}$, dealing $15\text{ damage}$.
+* **Room-Wide Ambush & 10-Block Open-Route Awareness**: `LevelManager::isInSameRoom()` flood-fills rooms stopping at closed door tiles so entering any occupied sector immediately alerts defenders inside, while `hasOpenRouteTo()` triggers chase within a 10-block unobstructed radius.
 
 ---
 
-## 6. BFS Grid Pathfinding & Level Reachability
+## 7. Level 1 Puzzles & Level 3 Boss Mechanics
 
-To guarantee that maps are winnable without unreachable corridors or blocked elevators, [`src/LevelData.cpp`](file:///c:/Users/JOYDEEP/Desktop/FPSv8/qt%20project/src/LevelData.cpp) executes a **Breadth-First Search (BFS)** pathfinding validation during initialization:
-
-* A 2D visited boolean matrix tracks explored tiles.
-* Starting from `TileCode::PlayerSpawn` (Tile 3), neighboring walkable cells (N, S, E, W) are pushed to a FIFO queue.
-* The search verifies that a path exists to `TileCode::Level1Exit` (Elevator in Level 1) and `TileCode::Level2Exit` (Descent Shaft in Level 2).
-* If no path exists, initialization outputs an error log identifying the disconnected sector.
-
----
-
-## 7. Interactive Triggers & Sector Traps
-
-* **Loading Bay Trigger (Level 1)**:  
-  Entering rows $6\text{ to }15$, cols $17\text{ to }26$ triggers the Loading Bay alarm, spawning 4 reinforcement Drones from supply containers.
-* **The Cache & Heavy Weapon (Level 2)**:  
-  Moving over Tile 7 at row 60, col 10 triggers `consumeHeavyWeaponTile()`, auto-equipping the Plasma Repeater.
-* **Crossfire Ambush (Level 2)**:  
-  Stepping on Tile 8 (row 28, col 26) triggers an ambush alarm, activating crossfire Sentinels and locking the path until resolved.
-* **Extraction Portals (Tile 4 & 6)**:  
-  Stepping into the 3x3 elevator in Level 1 or descent shaft in Level 2 automatically advances the campaign to the next tier.
+* **Level 1 Puzzles ([src/PuzzleManager.cpp](../src/PuzzleManager.cpp))**:
+  1. **Cargo Warehouse**: Container Crane balancing (`CraneControlPanel.qml`) + Cargo Manifest Riddle (`CargoManifestPanel.qml`) unlocking Key 1.
+  2. **Research Wing / Shooting Gallery**: Circuit routing (`CircuitPuzzle.qml`) + `200A Ceramic Fuse` + shootable overhead **Power Relays** disabling the **Laser Cage** guarding Key 2.
+  3. **Administration Security**: 3 investigation memos (`AdminClueDialog.qml`) + Keypad (`SecurityTerminal.qml`) unlocking Key 3.
+  4. **Utilities Wing**: Dual-constraint valve tuning (`CoolantControlPanel.qml`) unlocking Key 4 and Exit Override entry.
+* **Level 3 Boss Arena ([src/BossArena.cpp](../src/BossArena.cpp))**: Destroying all four `150 HP` Cooling Vents collapses core integrity while Drone reinforcements spawn every `5.0 s`, opening extraction (`Tile 11`).
 
 ---
 
-## 8. Level 3 Boss Arena & Cooling Vent Mechanics
+## 8. Host-Authoritative LAN Co-op Multiplayer (`NetworkManager`)
 
-Level 3 takes place in a $40 \times 40$ reinforced chamber housing the rogue AI mainframe:
-1. **Energy Shielding**: The central VANGUARD core is shielded and completely invulnerable to direct fire while cooling infrastructure is operational.
-2. **Four Corner Cooling Vents**:
-   - Vent 0 (North): $\vec{P} = (1950, 0, 750)$
-   - Vent 1 (East): $\vec{P} = (3150, 0, 1950)$
-   - Vent 2 (South): $\vec{P} = (1950, 0, 3150)$
-   - Vent 3 (West): $\vec{P} = (750, 0, 1950)$
-   - Each vent possesses $150\text{ HP}$ and reacts to sniper/plasma hits with dynamic billboard health bars and steam particles.
-3. **Throttled Reinforcements**: A perimeter spawner generates Drones every $5.0\text{ s}$, strictly throttled to a maximum cap of **4 active enemies simultaneously** to preserve performance and balance difficulty.
-4. **Shield Collapse**: When all 4 vents are destroyed (`activeVentsCount == 0`), core containment ruptures, defeating VANGUARD and triggering victory!
+[src/NetworkManager.cpp](../src/NetworkManager.cpp) coordinates 2–4 player sessions over UDP port `45454`:
+
+* **Discovery & Handshake**: Host broadcasts a `1 Hz` LAN beacon with a 4-digit lobby code; Clients join via code or direct IP (e.g., `127.0.0.1`).
+* **Authoritative Sync Rules**:
+  * **Host** executes doors, pickups, puzzles, and enemy hits immediately, evaluates enemy AI against all living local and remote players (`updateAllMultiplayer`), broadcasts `enemies_sync` at `20 Hz`, sends targeted `player_damaged` / `enemy_shoot` packets, and reconciles world state via `5 Hz` `world_snapshot` packets (never applying snapshots onto itself).
+  * **Clients** disable local enemy kills and forward `enemy_hit`, `door_toggle`, `pickup_taken`, and `world_event` requests to the Host.
+  * **Avatar Alignment**: [qml/SurvivorModel.qml](../qml/SurvivorModel.qml) applies `eulerRotation.y: 180.0 - root.yaw` so remote models aim and walk in true camera alignment.
